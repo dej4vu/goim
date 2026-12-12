@@ -6,16 +6,13 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/bilibili/discovery/naming"
-	"github.com/Terry-Mao/goim/internal/job"
-	"github.com/Terry-Mao/goim/internal/job/conf"
-
-	resolver "github.com/bilibili/discovery/naming/grpc"
+	"github.com/dej4vu/goim/internal/job"
+	"github.com/dej4vu/goim/internal/job/conf"
 	log "github.com/golang/glog"
 )
 
 var (
-	ver = "2.0.0"
+	ver = "2.1.0"
 )
 
 func main() {
@@ -24,9 +21,6 @@ func main() {
 		panic(err)
 	}
 	log.Infof("goim-job [version: %s env: %+v] start", ver, conf.Conf.Env)
-	// grpc register naming
-	dis := naming.New(conf.Conf.Discovery)
-	resolver.Register(dis)
 	// job
 	j := job.New(conf.Conf)
 	go j.Consume()

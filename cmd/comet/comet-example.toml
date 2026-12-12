@@ -1,6 +1,9 @@
 # This is a TOML document. Boom
-[discovery]
-    nodes = ["127.0.0.1:7171"]
+[etcd]
+    endpoints = ["127.0.0.1:2379"]
+    dialTimeout = "5s"
+    prefix = "goim"
+    leaseTTL = 15
 
 [rpcServer]
     addr = ":3109"
@@ -35,6 +38,8 @@
     svrProto = 10
     cliProto = 5
     handshakeTimeout = "8s"
+    # Reject client-initiated OpChangeRoom to prevent room authorization bypass; switch rooms via new WS Ticket
+    disableChangeRoom = true
 
 [whitelist]
     Whitelist = [123]

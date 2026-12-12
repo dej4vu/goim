@@ -1,8 +1,14 @@
 # This is a TOML document. Boom
-[discovery]
-    nodes = ["127.0.0.1:7171"]
+[etcd]
+    endpoints = ["127.0.0.1:2379"]
+    dialTimeout = "5s"
+    prefix = "goim"
+    leaseTTL = 15
 
 [kafka]
     topic = "goim-push-topic"
     group = "goim-push-group-job"
     brokers = ["127.0.0.1:9092"]
+    minBytes = 1
+    maxBytes = 10485760
+    maxWait = "250ms"

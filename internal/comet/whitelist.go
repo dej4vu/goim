@@ -4,7 +4,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/Terry-Mao/goim/internal/comet/conf"
+	"github.com/dej4vu/goim/internal/comet/conf"
 )
 
 var whitelist *Whitelist
@@ -34,7 +34,7 @@ func InitWhitelist(c *conf.Whitelist) (err error) {
 
 // Contains whitelist contains a mid or not.
 func (w *Whitelist) Contains(mid int64) (ok bool) {
-	if mid > 0 {
+	if w != nil && mid > 0 {
 		_, ok = w.list[mid]
 	}
 	return

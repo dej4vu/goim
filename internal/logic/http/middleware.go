@@ -1,14 +1,43 @@
 package http
 
 import (
+	"crypto/subtle"
 	"fmt"
+	nethttp "net/http"
 	"net/http/httputil"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	log "github.com/golang/glog"
 )
+
+func authHandler(expectedToken string) gin.HandlerFunc {
+	expected := []byte(expectedToken)
+	return func(c *gin.Context) {
+		if len(expected) == 0 {
+			c.Next()
+			return
+		}
+		provided := c.GetHeader("X-Goim-Token")
+		if provided == "" {
+			authz := c.GetHeader("Authorization")
+			if strings.HasPrefix(authz, "Bearer ") {
+				provided = strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+			}
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), expected) != 1 {
+			c.Set(contextErrCode, UnauthorizedErr)
+			c.AbortWithStatusJSON(nethttp.StatusUnauthorized, resp{
+				Code:    UnauthorizedErr,
+				Message: "unauthorized",
+			})
+			return
+		}
+		c.Next()
+	}
+}
 
 func loggerHandler(c *gin.Context) {
 	// Start timer

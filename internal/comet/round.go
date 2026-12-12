@@ -1,9 +1,9 @@
 package comet
 
 import (
-	"github.com/Terry-Mao/goim/internal/comet/conf"
-	"github.com/Terry-Mao/goim/pkg/bytes"
-	"github.com/Terry-Mao/goim/pkg/time"
+	"github.com/dej4vu/goim/internal/comet/conf"
+	"github.com/dej4vu/goim/pkg/bytes"
+	"github.com/dej4vu/goim/pkg/time"
 )
 
 // RoundOptions round options.

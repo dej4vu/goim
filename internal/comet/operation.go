@@ -4,9 +4,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/Terry-Mao/goim/api/logic"
-	"github.com/Terry-Mao/goim/api/protocol"
-	"github.com/Terry-Mao/goim/pkg/strings"
+	"github.com/dej4vu/goim/api/logic"
+	"github.com/dej4vu/goim/api/protocol"
+	"github.com/dej4vu/goim/internal/comet/errors"
+	"github.com/dej4vu/goim/pkg/strings"
 	log "github.com/golang/glog"
 
 	"google.golang.org/grpc"
@@ -27,21 +28,23 @@ func (s *Server) Connect(c context.Context, p *protocol.Proto, cookie string) (m
 }
 
 // Disconnect disconnected a connection.
-func (s *Server) Disconnect(c context.Context, mid int64, key string) (err error) {
+func (s *Server) Disconnect(c context.Context, mid int64, key, roomID string) (err error) {
 	_, err = s.rpcClient.Disconnect(context.Background(), &logic.DisconnectReq{
 		Server: s.serverID,
 		Mid:    mid,
 		Key:    key,
+		RoomID: roomID,
 	})
 	return
 }
 
 // Heartbeat heartbeat a connection session.
-func (s *Server) Heartbeat(ctx context.Context, mid int64, key string) (err error) {
+func (s *Server) Heartbeat(ctx context.Context, mid int64, key, roomID string) (err error) {
 	_, err = s.rpcClient.Heartbeat(ctx, &logic.HeartbeatReq{
 		Server: s.serverID,
 		Mid:    mid,
 		Key:    key,
+		RoomID: roomID,
 	})
 	return
 }
@@ -68,8 +71,14 @@ func (s *Server) Receive(ctx context.Context, mid int64, p *protocol.Proto) (err
 func (s *Server) Operate(ctx context.Context, p *protocol.Proto, ch *Channel, b *Bucket) error {
 	switch p.Op {
 	case protocol.OpChangeRoom:
+		if s.c != nil && s.c.Protocol != nil && s.c.Protocol.DisableChangeRoom {
+			log.Warningf("key:%s mid:%d OpChangeRoom(%s) rejected: room switching disabled", ch.Key, ch.Mid, p.Body)
+			return errors.ErrOperation
+		}
 		if err := b.ChangeRoom(string(p.Body), ch); err != nil {
 			log.Errorf("b.ChangeRoom(%s) error(%v)", p.Body, err)
+		} else {
+			ch.RoomID = string(p.Body)
 		}
 		p.Op = protocol.OpChangeRoomReply
 	case protocol.OpSub:

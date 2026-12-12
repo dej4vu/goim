@@ -7,11 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Terry-Mao/goim/api/protocol"
-	"github.com/Terry-Mao/goim/internal/comet/conf"
-	"github.com/Terry-Mao/goim/pkg/bufio"
-	"github.com/Terry-Mao/goim/pkg/bytes"
-	xtime "github.com/Terry-Mao/goim/pkg/time"
+	"github.com/dej4vu/goim/api/protocol"
+	"github.com/dej4vu/goim/pkg/bufio"
+	"github.com/dej4vu/goim/pkg/bytes"
+	xtime "github.com/dej4vu/goim/pkg/time"
 	log "github.com/golang/glog"
 )
 
@@ -88,7 +87,7 @@ func serveTCP(s *Server, conn *net.TCPConn, r int) {
 		lAddr = conn.LocalAddr().String()
 		rAddr = conn.RemoteAddr().String()
 	)
-	if conf.Conf.Debug {
+	if s.c.Debug {
 		log.Infof("start tcp serve \"%s\" with \"%s\"", lAddr, rAddr)
 	}
 	s.ServeTCP(conn, rp, wp, tr)
@@ -127,10 +126,11 @@ func (s *Server) ServeTCP(conn *net.TCPConn, rp, wp *bytes.Pool, tr *xtime.Timer
 	step = 1
 	if p, err = ch.CliProto.Set(); err == nil {
 		if ch.Mid, ch.Key, rid, accepts, hb, err = s.authTCP(ctx, rr, wr, p); err == nil {
+			ch.RoomID = rid
 			ch.Watch(accepts...)
 			b = s.Bucket(ch.Key)
 			err = b.Put(rid, ch)
-			if conf.Conf.Debug {
+			if s.c.Debug {
 				log.Infof("tcp connnected key:%s mid:%d proto:%+v", ch.Key, ch.Mid, p)
 			}
 		}
@@ -173,11 +173,11 @@ func (s *Server) ServeTCP(conn *net.TCPConn, rp, wp *bytes.Pool, tr *xtime.Timer
 			p.Body = nil
 			// NOTE: send server heartbeat for a long time
 			if now := time.Now(); now.Sub(lastHb) > serverHeartbeat {
-				if err1 := s.Heartbeat(ctx, ch.Mid, ch.Key); err1 == nil {
+				if err1 := s.Heartbeat(ctx, ch.Mid, ch.Key, ch.RoomID); err1 == nil {
 					lastHb = now
 				}
 			}
-			if conf.Conf.Debug {
+			if s.c.Debug {
 				log.Infof("tcp heartbeat receive key:%s, mid:%d", ch.Key, ch.Mid)
 			}
 			step++
@@ -206,13 +206,13 @@ func (s *Server) ServeTCP(conn *net.TCPConn, rp, wp *bytes.Pool, tr *xtime.Timer
 	rp.Put(rb)
 	conn.Close()
 	ch.Close()
-	if err = s.Disconnect(ctx, ch.Mid, ch.Key); err != nil {
+	if err = s.Disconnect(ctx, ch.Mid, ch.Key, ch.RoomID); err != nil {
 		log.Errorf("key: %s mid: %d operator do disconnect error(%v)", ch.Key, ch.Mid, err)
 	}
 	if white {
 		whitelist.Printf("key: %s mid: %d disconnect error(%v)\n", ch.Key, ch.Mid, err)
 	}
-	if conf.Conf.Debug {
+	if s.c.Debug {
 		log.Infof("tcp disconnected key: %s mid: %d", ch.Key, ch.Mid)
 	}
 }
@@ -223,11 +223,10 @@ func (s *Server) ServeTCP(conn *net.TCPConn, rp, wp *bytes.Pool, tr *xtime.Timer
 func (s *Server) dispatchTCP(conn *net.TCPConn, wr *bufio.Writer, wp *bytes.Pool, wb *bytes.Buffer, ch *Channel) {
 	var (
 		err    error
-		finish bool
 		online int32
 		white  = whitelist.Contains(ch.Mid)
 	)
-	if conf.Conf.Debug {
+	if s.c.Debug {
 		log.Infof("key: %s start dispatch tcp goroutine", ch.Key)
 	}
 	for {
@@ -238,18 +237,22 @@ func (s *Server) dispatchTCP(conn *net.TCPConn, wr *bufio.Writer, wp *bytes.Pool
 		if white {
 			whitelist.Printf("key: %s proto ready\n", ch.Key)
 		}
-		if conf.Conf.Debug {
-			log.Infof("key:%s dispatch msg:%v", ch.Key, *p)
+		if s.c.Debug {
+			log.Infof("key:%s dispatch msg:%v", ch.Key, p)
 		}
 		switch p {
 		case protocol.ProtoFinish:
 			if white {
 				whitelist.Printf("key: %s receive proto finish\n", ch.Key)
 			}
-			if conf.Conf.Debug {
+			if s.c.Debug {
 				log.Infof("key: %s wakeup exit dispatch goroutine", ch.Key)
 			}
-			finish = true
+			if kp := ch.TakeKickProto(); kp != nil {
+				if kerr := kp.WriteTCP(wr); kerr == nil {
+					_ = wr.Flush()
+				}
+			}
 			goto failed
 		case protocol.ProtoReady:
 			// fetch message from svrbox(client send)
@@ -289,7 +292,7 @@ func (s *Server) dispatchTCP(conn *net.TCPConn, wr *bufio.Writer, wp *bytes.Pool
 			if white {
 				whitelist.Printf("key: %s write server proto%v\n", ch.Key, p)
 			}
-			if conf.Conf.Debug {
+			if s.c.Debug {
 				log.Infof("tcp sent a message key:%s mid:%d proto:%+v", ch.Key, ch.Mid, p)
 			}
 		}
@@ -311,13 +314,10 @@ failed:
 	if err != nil {
 		log.Errorf("key: %s dispatch tcp error(%v)", ch.Key, err)
 	}
+	ch.Close()
 	conn.Close()
 	wp.Put(wb)
-	// must ensure all channel message discard, for reader won't blocking Signal
-	for !finish {
-		finish = (ch.Ready() == protocol.ProtoFinish)
-	}
-	if conf.Conf.Debug {
+	if s.c.Debug {
 		log.Infof("key: %s dispatch goroutine exit", ch.Key)
 	}
 }

@@ -2,23 +2,29 @@ package job
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"sync"
 	"time"
 
-	pb "github.com/Terry-Mao/goim/api/logic"
-	"github.com/Terry-Mao/goim/internal/job/conf"
-	"github.com/bilibili/discovery/naming"
-	"github.com/golang/protobuf/proto"
-
-	cluster "github.com/bsm/sarama-cluster"
+	pb "github.com/dej4vu/goim/api/logic"
+	"github.com/dej4vu/goim/internal/job/conf"
+	"github.com/dej4vu/goim/internal/registry/etcd"
 	log "github.com/golang/glog"
+	kafka "github.com/segmentio/kafka-go"
+	"google.golang.org/protobuf/proto"
 )
 
 // Job is push job.
 type Job struct {
-	c            *conf.Config
-	consumer     *cluster.Consumer
+	c        *conf.Config
+	consumer *kafka.Reader
+	etcdCli  *etcd.Client
+	ownEtcd  bool
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	cometsMu     sync.RWMutex
 	cometServers map[string]*Comet
 
 	rooms      map[string]*Room
@@ -27,122 +33,214 @@ type Job struct {
 
 // New new a push job.
 func New(c *conf.Config) *Job {
-	j := &Job{
-		c:        c,
-		consumer: newKafkaSub(c.Kafka),
-		rooms:    make(map[string]*Room),
-	}
-	j.watchComet(c.Discovery)
-	return j
-}
-
-func newKafkaSub(c *conf.Kafka) *cluster.Consumer {
-	config := cluster.NewConfig()
-	config.Consumer.Return.Errors = true
-	config.Group.Return.Notifications = true
-	consumer, err := cluster.NewConsumer(c.Brokers, c.Group, []string{c.Topic}, config)
+	etcdCli, err := etcd.NewClient(c.Etcd)
 	if err != nil {
 		panic(err)
 	}
-	return consumer
+	return NewWithEtcd(c, etcdCli, true)
+}
+
+// NewWithEtcd creates a push job using an existing etcd client (may be nil in unit tests).
+func NewWithEtcd(c *conf.Config, etcdCli *etcd.Client, ownEtcd bool) *Job {
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &Job{
+		c:            c,
+		consumer:     newKafkaSub(c.Kafka),
+		etcdCli:      etcdCli,
+		ownEtcd:      ownEtcd,
+		ctx:          ctx,
+		cancel:       cancel,
+		cometServers: make(map[string]*Comet),
+		rooms:        make(map[string]*Room),
+	}
+	j.watchComet()
+	return j
+}
+
+func newKafkaSub(c *conf.Kafka) *kafka.Reader {
+	if c == nil || len(c.Brokers) == 0 {
+		return nil
+	}
+	minBytes := c.MinBytes
+	if minBytes <= 0 {
+		minBytes = 1
+	}
+	maxBytes := c.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 10 << 20
+	}
+	maxWait := time.Duration(c.MaxWait)
+	if maxWait <= 0 {
+		maxWait = 250 * time.Millisecond
+	}
+	return kafka.NewReader(kafka.ReaderConfig{
+		Brokers:           c.Brokers,
+		GroupID:           c.Group,
+		Topic:             c.Topic,
+		MinBytes:          minBytes,
+		MaxBytes:          maxBytes,
+		MaxWait:           maxWait,
+		StartOffset:       kafka.LastOffset,
+		SessionTimeout:    10 * time.Second,
+		RebalanceTimeout:  10 * time.Second,
+		HeartbeatInterval: 3 * time.Second,
+		ErrorLogger:       kafka.LoggerFunc(log.Errorf),
+	})
 }
 
 // Close close resounces.
 func (j *Job) Close() error {
-	if j.consumer != nil {
-		return j.consumer.Close()
+	if j.cancel != nil {
+		j.cancel()
 	}
-	return nil
+	var errs []error
+	if j.consumer != nil {
+		if err := j.consumer.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	j.cometsMu.Lock()
+	comets := j.cometServers
+	j.cometServers = make(map[string]*Comet)
+	j.cometsMu.Unlock()
+	for _, c := range comets {
+		if err := c.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if j.ownEtcd && j.etcdCli != nil {
+		if err := j.etcdCli.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Consume messages, watch signals
 func (j *Job) Consume() {
+	if j.consumer == nil {
+		return
+	}
 	for {
-		select {
-		case err := <-j.consumer.Errors():
-			log.Errorf("consumer error(%v)", err)
-		case n := <-j.consumer.Notifications():
-			log.Infof("consumer rebalanced(%v)", n)
-		case msg, ok := <-j.consumer.Messages():
-			if !ok {
+		msg, err := j.consumer.ReadMessage(j.ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || j.ctx.Err() != nil {
 				return
 			}
-			j.consumer.MarkOffset(msg, "")
-			// process push message
-			pushMsg := new(pb.PushMsg)
-			if err := proto.Unmarshal(msg.Value, pushMsg); err != nil {
-				log.Errorf("proto.Unmarshal(%v) error(%v)", msg, err)
-				continue
-			}
-			if err := j.push(context.Background(), pushMsg); err != nil {
-				log.Errorf("j.push(%v) error(%v)", pushMsg, err)
-			}
-			log.Infof("consume: %s/%d/%d\t%s\t%+v", msg.Topic, msg.Partition, msg.Offset, msg.Key, pushMsg)
+			log.Errorf("consumer error(%v)", err)
+			time.Sleep(100 * time.Millisecond)
+			continue
 		}
+		// process push message
+		pushMsg := new(pb.PushMsg)
+		if err := proto.Unmarshal(msg.Value, pushMsg); err != nil {
+			log.Errorf("proto.Unmarshal(%v) error(%v)", msg, err)
+			continue
+		}
+		if err := j.push(context.Background(), pushMsg); err != nil {
+			log.Errorf("j.push(%v) error(%v)", pushMsg, err)
+		}
+		log.Infof("consume: %s/%d/%d\t%s\t%+v", msg.Topic, msg.Partition, msg.Offset, string(msg.Key), pushMsg)
 	}
 }
 
-func (j *Job) watchComet(c *naming.Config) {
-	dis := naming.New(c)
-	resolver := dis.Build("goim.comet")
-	event := resolver.Watch()
+func (j *Job) watchComet() {
+	if j.etcdCli == nil {
+		return
+	}
+	prefix := ""
+	if j.c.Etcd != nil {
+		prefix = j.c.Etcd.Prefix
+	}
+	target := etcd.ServiceTarget(prefix, j.c.Env.DeployEnv, j.c.Env.Zone, etcd.ServiceComet)
+	watchCh, err := etcd.WatchInstances(j.ctx, j.etcdCli, target)
+	if err != nil {
+		log.Errorf("watchComet etcd.WatchInstances(%s) error(%v)", target, err)
+		return
+	}
 	select {
-	case _, ok := <-event:
+	case ins, ok := <-watchCh:
 		if !ok {
-			panic("watchComet init failed")
+			log.Error("watchComet init channel closed")
+			return
 		}
-		if ins, ok := resolver.Fetch(); ok {
-			if err := j.newAddress(ins.Instances); err != nil {
-				panic(err)
-			}
-			log.Infof("watchComet init newAddress:%+v", ins)
+		if err := j.newAddress(ins); err != nil {
+			log.Errorf("watchComet init newAddress error(%v)", err)
+		} else {
+			log.Infof("watchComet init comets=%d", len(ins))
 		}
-	case <-time.After(10 * time.Second):
-		log.Error("watchComet init instances timeout")
+	case <-time.After(5 * time.Second):
+		log.Warning("watchComet init instances timeout, continuing asynchronously")
 	}
 	go func() {
 		for {
-			if _, ok := <-event; !ok {
-				log.Info("watchComet exit")
+			select {
+			case <-j.ctx.Done():
 				return
-			}
-			ins, ok := resolver.Fetch()
-			if ok {
-				if err := j.newAddress(ins.Instances); err != nil {
-					log.Errorf("watchComet newAddress(%+v) error(%+v)", ins, err)
+			case ins, ok := <-watchCh:
+				if !ok {
+					log.Info("watchComet exit")
+					return
+				}
+				if err := j.newAddress(ins); err != nil {
+					log.Errorf("watchComet newAddress error(%v)", err)
 					continue
 				}
-				log.Infof("watchComet change newAddress:%+v", ins)
+				log.Infof("watchComet change comets=%d", len(ins))
 			}
 		}
 	}()
 }
 
-func (j *Job) newAddress(insMap map[string][]*naming.Instance) error {
-	ins := insMap[j.c.Env.Zone]
-	if len(ins) == 0 {
-		return fmt.Errorf("watchComet instance is empty")
-	}
+func (j *Job) newAddress(ins []*etcd.Instance) error {
+	j.cometsMu.RLock()
+	prev := j.cometServers
+	j.cometsMu.RUnlock()
+
 	comets := map[string]*Comet{}
 	for _, in := range ins {
-		if old, ok := j.cometServers[in.Hostname]; ok {
-			comets[in.Hostname] = old
+		if in == nil || in.ServerID == "" {
+			continue
+		}
+		if old, ok := prev[in.ServerID]; ok && old.addr == in.Addr {
+			comets[in.ServerID] = old
 			continue
 		}
 		c, err := NewComet(in, j.c.Comet)
 		if err != nil {
 			log.Errorf("watchComet NewComet(%+v) error(%v)", in, err)
-			return err
+			continue
 		}
-		comets[in.Hostname] = c
+		comets[in.ServerID] = c
 		log.Infof("watchComet AddComet grpc:%+v", in)
 	}
-	for key, old := range j.cometServers {
-		if _, ok := comets[key]; !ok {
-			old.cancel()
+	j.cometsMu.Lock()
+	j.cometServers = comets
+	j.cometsMu.Unlock()
+
+	for key, old := range prev {
+		if next, ok := comets[key]; !ok || next != old {
+			_ = old.Close()
 			log.Infof("watchComet DelComet:%s", key)
 		}
 	}
-	j.cometServers = comets
 	return nil
+}
+
+func (j *Job) getComet(serverID string) (*Comet, int) {
+	j.cometsMu.RLock()
+	c := j.cometServers[serverID]
+	n := len(j.cometServers)
+	j.cometsMu.RUnlock()
+	return c, n
+}
+
+func (j *Job) snapshotComets() map[string]*Comet {
+	j.cometsMu.RLock()
+	res := make(map[string]*Comet, len(j.cometServers))
+	for k, v := range j.cometServers {
+		res[k] = v
+	}
+	j.cometsMu.RUnlock()
+	return res
 }

@@ -5,12 +5,14 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/Terry-Mao/goim/api/logic"
-	"github.com/Terry-Mao/goim/internal/comet/conf"
+	"github.com/dej4vu/goim/api/logic"
+	"github.com/dej4vu/goim/internal/comet/conf"
+	"github.com/dej4vu/goim/internal/registry/etcd"
 	log "github.com/golang/glog"
 	"github.com/zhenjl/cityhash"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/balancer/roundrobin"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 )
 
@@ -27,28 +29,48 @@ const (
 	grpcBackoffMaxDelay       = time.Second * 3
 )
 
-func newLogicClient(c *conf.RPCClient) logic.LogicClient {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.Dial))
-	defer cancel()
-	conn, err := grpc.DialContext(ctx, "discovery://default/goim.logic",
+func newLogicClient(c *conf.Config, etcdCli *etcd.Client) (logic.LogicClient, *grpc.ClientConn) {
+	r, err := etcd.NewGRPCResolver(etcdCli)
+	if err != nil {
+		panic(err)
+	}
+	prefix := ""
+	if c.Etcd != nil {
+		prefix = c.Etcd.Prefix
+	}
+	target := etcd.GRPCDialTarget(prefix, c.Env.DeployEnv, c.Env.Zone, etcd.ServiceLogic)
+	dialTimeout := time.Duration(c.RPCClient.Dial)
+	if dialTimeout <= 0 {
+		dialTimeout = time.Second
+	}
+	conn, err := grpc.NewClient(target,
 		[]grpc.DialOption{
-			grpc.WithInsecure(),
+			grpc.WithResolvers(r),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithDefaultServiceConfig(`{"loadBalancingConfig": [{"round_robin":{}}]}`),
 			grpc.WithInitialWindowSize(grpcInitialWindowSize),
 			grpc.WithInitialConnWindowSize(grpcInitialConnWindowSize),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(grpcMaxCallMsgSize)),
 			grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(grpcMaxSendMsgSize)),
-			grpc.WithBackoffMaxDelay(grpcBackoffMaxDelay),
+			grpc.WithConnectParams(grpc.ConnectParams{
+				Backoff: backoff.Config{
+					BaseDelay:  time.Second,
+					Multiplier: 1.6,
+					Jitter:     0.2,
+					MaxDelay:   grpcBackoffMaxDelay,
+				},
+				MinConnectTimeout: dialTimeout,
+			}),
 			grpc.WithKeepaliveParams(keepalive.ClientParameters{
 				Time:                grpcKeepAliveTime,
 				Timeout:             grpcKeepAliveTimeout,
 				PermitWithoutStream: true,
 			}),
-			grpc.WithBalancerName(roundrobin.Name),
 		}...)
 	if err != nil {
 		panic(err)
 	}
-	return logic.NewLogicClient(conn)
+	return logic.NewLogicClient(conn), conn
 }
 
 // Server is comet server.
@@ -58,16 +80,42 @@ type Server struct {
 	buckets   []*Bucket // subkey bucket
 	bucketIdx uint32
 
-	serverID  string
-	rpcClient logic.LogicClient
+	serverID   string
+	rpcClient  logic.LogicClient
+	rpcConn    *grpc.ClientConn
+	etcdCli    *etcd.Client
+	ownEtcdCli bool
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 // NewServer returns a new Server.
 func NewServer(c *conf.Config) *Server {
+	etcdCli, err := etcd.NewClient(c.Etcd)
+	if err != nil {
+		panic(err)
+	}
+	return NewServerWithEtcd(c, etcdCli, true)
+}
+
+// NewServerWithEtcd returns a new Server using a shared etcd client.
+func NewServerWithEtcd(c *conf.Config, etcdCli *etcd.Client, ownEtcdCli bool) *Server {
+	client, conn := newLogicClient(c, etcdCli)
+	return NewServerWithClient(c, client, conn, etcdCli, ownEtcdCli)
+}
+
+// NewServerWithClient returns a new Server with an injected LogicClient (useful for testing).
+func NewServerWithClient(c *conf.Config, client logic.LogicClient, conn *grpc.ClientConn, etcdCli *etcd.Client, ownEtcdCli bool) *Server {
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		c:         c,
-		round:     NewRound(c),
-		rpcClient: newLogicClient(c.RPCClient),
+		c:          c,
+		round:      NewRound(c),
+		rpcClient:  client,
+		rpcConn:    conn,
+		etcdCli:    etcdCli,
+		ownEtcdCli: ownEtcdCli,
+		ctx:        ctx,
+		cancel:     cancel,
 	}
 	// init bucket
 	s.buckets = make([]*Bucket, c.Bucket.Size)
@@ -76,7 +124,9 @@ func NewServer(c *conf.Config) *Server {
 		s.buckets[i] = NewBucket(c.Bucket)
 	}
 	s.serverID = c.Env.Host
-	go s.onlineproc()
+	if client != nil {
+		go s.onlineproc()
+	}
 	return s
 }
 
@@ -88,7 +138,7 @@ func (s *Server) Buckets() []*Bucket {
 // Bucket get the bucket by subkey.
 func (s *Server) Bucket(subKey string) *Bucket {
 	idx := cityhash.CityHash32([]byte(subKey), uint32(len(subKey))) % s.bucketIdx
-	if conf.Conf.Debug {
+	if s.c.Debug {
 		log.Infof("%s hit channel bucket index: %d use cityhash", subKey, idx)
 	}
 	return s.buckets[idx]
@@ -101,10 +151,21 @@ func (s *Server) RandServerHearbeat() time.Duration {
 
 // Close close the server.
 func (s *Server) Close() (err error) {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.rpcConn != nil {
+		_ = s.rpcConn.Close()
+	}
+	if s.ownEtcdCli && s.etcdCli != nil {
+		_ = s.etcdCli.Close()
+	}
 	return
 }
 
 func (s *Server) onlineproc() {
+	ticker := time.NewTicker(time.Second * 10)
+	defer ticker.Stop()
 	for {
 		var (
 			allRoomsCount map[string]int32
@@ -116,13 +177,21 @@ func (s *Server) onlineproc() {
 				roomCount[roomID] += count
 			}
 		}
-		if allRoomsCount, err = s.RenewOnline(context.Background(), s.serverID, roomCount); err != nil {
-			time.Sleep(time.Second)
-			continue
+		if allRoomsCount, err = s.RenewOnline(s.ctx, s.serverID, roomCount); err != nil {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(time.Second):
+				continue
+			}
 		}
 		for _, bucket := range s.buckets {
 			bucket.UpRoomsCount(allRoomsCount)
 		}
-		time.Sleep(time.Second * 10)
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }

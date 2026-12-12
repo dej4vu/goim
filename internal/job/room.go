@@ -4,9 +4,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Terry-Mao/goim/api/protocol"
-	"github.com/Terry-Mao/goim/internal/job/conf"
-	"github.com/Terry-Mao/goim/pkg/bytes"
+	"github.com/dej4vu/goim/api/protocol"
+	"github.com/dej4vu/goim/internal/job/conf"
+	"github.com/dej4vu/goim/pkg/bytes"
 	log "github.com/golang/glog"
 )
 

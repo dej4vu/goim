@@ -8,6 +8,9 @@ import (
 )
 
 func TestDaoPushMsg(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local kafka unavailable")
+	}
 	var (
 		c      = context.Background()
 		op     = int32(100)
@@ -20,6 +23,9 @@ func TestDaoPushMsg(t *testing.T) {
 }
 
 func TestDaoBroadcastRoomMsg(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local kafka unavailable")
+	}
 	var (
 		c    = context.Background()
 		op   = int32(100)
@@ -31,6 +37,9 @@ func TestDaoBroadcastRoomMsg(t *testing.T) {
 }
 
 func TestDaoBroadcastMsg(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local kafka unavailable")
+	}
 	var (
 		c     = context.Background()
 		op    = int32(100)

@@ -9,6 +9,8 @@ const (
 	OK = 0
 	// RequestErr request error
 	RequestErr = -400
+	// UnauthorizedErr unauthorized error
+	UnauthorizedErr = -401
 	// ServerErr server error
 	ServerErr = -500
 

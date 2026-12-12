@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bilibili/discovery/naming"
 	"github.com/BurntSushi/toml"
-	xtime "github.com/Terry-Mao/goim/pkg/time"
+	"github.com/dej4vu/goim/internal/registry/etcd"
+	xtime "github.com/dej4vu/goim/pkg/time"
 )
 
 var (
@@ -56,9 +56,9 @@ func Init() (err error) {
 // Default new a config with specified defualt value.
 func Default() *Config {
 	return &Config{
-		Debug:     debug,
-		Env:       &Env{Region: region, Zone: zone, DeployEnv: deployEnv, Host: host, Weight: weight, Addrs: strings.Split(addrs, ","), Offline: offline},
-		Discovery: &naming.Config{Region: region, Zone: zone, Env: deployEnv, Host: host},
+		Debug: debug,
+		Env:   &Env{Region: region, Zone: zone, DeployEnv: deployEnv, Host: host, Weight: weight, Addrs: strings.Split(addrs, ","), Offline: offline},
+		Etcd:  etcd.DefaultConfig(),
 		RPCClient: &RPCClient{
 			Dial:    xtime.Duration(time.Second),
 			Timeout: xtime.Duration(time.Second),
@@ -89,11 +89,12 @@ func Default() *Config {
 			Bind: []string{":3102"},
 		},
 		Protocol: &Protocol{
-			Timer:            32,
-			TimerSize:        2048,
-			CliProto:         5,
-			SvrProto:         10,
-			HandshakeTimeout: xtime.Duration(time.Second * 5),
+			Timer:             32,
+			TimerSize:         2048,
+			CliProto:          5,
+			SvrProto:          10,
+			HandshakeTimeout:  xtime.Duration(time.Second * 5),
+			DisableChangeRoom: true,
 		},
 		Bucket: &Bucket{
 			Size:          32,
@@ -109,7 +110,7 @@ func Default() *Config {
 type Config struct {
 	Debug     bool
 	Env       *Env
-	Discovery *naming.Config
+	Etcd      *etcd.Config
 	TCP       *TCP
 	Websocket *Websocket
 	Protocol  *Protocol
@@ -173,11 +174,12 @@ type Websocket struct {
 
 // Protocol is protocol config.
 type Protocol struct {
-	Timer            int
-	TimerSize        int
-	SvrProto         int
-	CliProto         int
-	HandshakeTimeout xtime.Duration
+	Timer             int
+	TimerSize         int
+	SvrProto          int
+	CliProto          int
+	HandshakeTimeout  xtime.Duration
+	DisableChangeRoom bool
 }
 
 // Bucket is bucket config.

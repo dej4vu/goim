@@ -2,9 +2,9 @@ syntax = "proto3";
 
 package goim.comet;
 
-option go_package = "github.com/Terry-Mao/goim/api/comet;comet";
+option go_package = "github.com/dej4vu/goim/api/comet;comet";
 
-import "github.com/Terry-Mao/goim/api/protocol/protocol.proto";
+import "protocol/protocol.proto";
 
 message PushMsgReq {
     repeated string keys = 1;
@@ -35,6 +35,16 @@ message RoomsReply {
     map<string,bool> rooms = 1;
 }
 
+message KickReq {
+    repeated string keys = 1;
+    goim.protocol.Proto proto = 2;
+    string reason = 3;
+}
+
+message KickReply {
+    int32 kicked = 1;
+}
+
 service Comet { 
     // PushMsg push by key or mid
     rpc PushMsg(PushMsgReq) returns (PushMsgReply);
@@ -44,4 +54,6 @@ service Comet {
     rpc BroadcastRoom(BroadcastRoomReq) returns (BroadcastRoomReply);
     // Rooms get all rooms
     rpc Rooms(RoomsReq) returns (RoomsReply);
+    // Kick force disconnect specified keys
+    rpc Kick(KickReq) returns (KickReply);
 }

@@ -2,17 +2,18 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"time"
 
-	"github.com/Terry-Mao/goim/internal/logic/conf"
+	"github.com/dej4vu/goim/internal/logic/conf"
 	"github.com/gomodule/redigo/redis"
-	kafka "gopkg.in/Shopify/sarama.v1"
+	kafka "github.com/segmentio/kafka-go"
 )
 
 // Dao dao.
 type Dao struct {
 	c           *conf.Config
-	kafkaPub    kafka.SyncProducer
+	kafkaPub    *kafka.Writer
 	redis       *redis.Pool
 	redisExpire int32
 }
@@ -28,16 +29,28 @@ func New(c *conf.Config) *Dao {
 	return d
 }
 
-func newKafkaPub(c *conf.Kafka) kafka.SyncProducer {
-	kc := kafka.NewConfig()
-	kc.Producer.RequiredAcks = kafka.WaitForAll // Wait for all in-sync replicas to ack the message
-	kc.Producer.Retry.Max = 10                  // Retry up to 10 times to produce the message
-	kc.Producer.Return.Successes = true
-	pub, err := kafka.NewSyncProducer(c.Brokers, kc)
-	if err != nil {
-		panic(err)
+func newKafkaPub(c *conf.Kafka) *kafka.Writer {
+	batchTimeout := time.Duration(c.BatchTimeout)
+	if batchTimeout <= 0 {
+		batchTimeout = 10 * time.Millisecond
 	}
-	return pub
+	batchSize := c.BatchSize
+	if batchSize <= 0 {
+		batchSize = 100
+	}
+	requiredAcks := kafka.RequiredAcks(c.RequiredAcks)
+	if c.RequiredAcks == 0 {
+		requiredAcks = kafka.RequireOne
+	}
+	return &kafka.Writer{
+		Addr:         kafka.TCP(c.Brokers...),
+		Topic:        c.Topic,
+		Balancer:     &kafka.Hash{},
+		BatchSize:    batchSize,
+		BatchTimeout: batchTimeout,
+		RequiredAcks: requiredAcks,
+		MaxAttempts:  10,
+	}
 }
 
 func newRedis(c *conf.Redis) *redis.Pool {
@@ -62,7 +75,18 @@ func newRedis(c *conf.Redis) *redis.Pool {
 
 // Close close the resource.
 func (d *Dao) Close() error {
-	return d.redis.Close()
+	var errs []error
+	if d.kafkaPub != nil {
+		if err := d.kafkaPub.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if d.redis != nil {
+		if err := d.redis.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Ping dao ping.

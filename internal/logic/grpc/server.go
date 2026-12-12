@@ -5,9 +5,9 @@ import (
 	"net"
 	"time"
 
-	pb "github.com/Terry-Mao/goim/api/logic"
-	"github.com/Terry-Mao/goim/internal/logic"
-	"github.com/Terry-Mao/goim/internal/logic/conf"
+	pb "github.com/dej4vu/goim/api/logic"
+	"github.com/dej4vu/goim/internal/logic"
+	"github.com/dej4vu/goim/internal/logic/conf"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
@@ -26,7 +26,7 @@ func New(c *conf.RPCServer, l *logic.Logic) *grpc.Server {
 		MaxConnectionAge:      time.Duration(c.MaxLifeTime),
 	})
 	srv := grpc.NewServer(keepParams)
-	pb.RegisterLogicServer(srv, &server{l})
+	pb.RegisterLogicServer(srv, &server{srv: l})
 	lis, err := net.Listen(c.Network, c.Addr)
 	if err != nil {
 		panic(err)
@@ -40,6 +40,7 @@ func New(c *conf.RPCServer, l *logic.Logic) *grpc.Server {
 }
 
 type server struct {
+	pb.UnimplementedLogicServer
 	srv *logic.Logic
 }
 
@@ -56,7 +57,7 @@ func (s *server) Connect(ctx context.Context, req *pb.ConnectReq) (*pb.ConnectRe
 
 // Disconnect disconnect a conn.
 func (s *server) Disconnect(ctx context.Context, req *pb.DisconnectReq) (*pb.DisconnectReply, error) {
-	has, err := s.srv.Disconnect(ctx, req.Mid, req.Key, req.Server)
+	has, err := s.srv.Disconnect(ctx, req.Mid, req.Key, req.Server, req.RoomID)
 	if err != nil {
 		return &pb.DisconnectReply{}, err
 	}
@@ -65,7 +66,7 @@ func (s *server) Disconnect(ctx context.Context, req *pb.DisconnectReq) (*pb.Dis
 
 // Heartbeat beartbeat a conn.
 func (s *server) Heartbeat(ctx context.Context, req *pb.HeartbeatReq) (*pb.HeartbeatReply, error) {
-	if err := s.srv.Heartbeat(ctx, req.Mid, req.Key, req.Server); err != nil {
+	if err := s.srv.Heartbeat(ctx, req.Mid, req.Key, req.Server, req.RoomID); err != nil {
 		return &pb.HeartbeatReply{}, err
 	}
 	return &pb.HeartbeatReply{}, nil
@@ -91,4 +92,19 @@ func (s *server) Receive(ctx context.Context, req *pb.ReceiveReq) (*pb.ReceiveRe
 // nodes return nodes.
 func (s *server) Nodes(ctx context.Context, req *pb.NodesReq) (*pb.NodesReply, error) {
 	return s.srv.NodesWeighted(ctx, req.Platform, req.ClientIP), nil
+}
+
+// Kick force disconnects users or connection keys.
+func (s *server) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickReply, error) {
+	if len(req.Mids) > 0 {
+		if err := s.srv.KickMids(ctx, req.Mids, req.Reason, req.Operation, req.Msg); err != nil {
+			return &pb.KickReply{}, err
+		}
+	}
+	if len(req.Keys) > 0 {
+		if err := s.srv.KickKeys(ctx, req.Keys, req.Reason, req.Operation, req.Msg); err != nil {
+			return &pb.KickReply{}, err
+		}
+	}
+	return &pb.KickReply{}, nil
 }

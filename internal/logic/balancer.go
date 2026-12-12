@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bilibili/discovery/naming"
-	"github.com/Terry-Mao/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/registry/etcd"
 	log "github.com/golang/glog"
 )
 
@@ -130,48 +130,57 @@ func (lb *LoadBalancer) NodeAddrs(region, domain string, regionWeight float64) (
 }
 
 // Update update server nodes.
-func (lb *LoadBalancer) Update(ins []*naming.Instance) {
+func (lb *LoadBalancer) Update(ins []*etcd.Instance) {
 	var (
 		totalConns  int64
 		totalWeight int64
 		nodes       = make(map[string]*weightedNode, len(ins))
 	)
-	if len(ins) == 0 || float32(len(ins))/float32(len(lb.nodes)) < 0.5 {
-		log.Errorf("load balancer update src:%d target:%d less than half", len(lb.nodes), len(ins))
+	lb.nodesMutex.Lock()
+	defer lb.nodesMutex.Unlock()
+	if len(ins) == 0 {
+		lb.nodes = nodes
+		lb.totalConns = 0
+		lb.totalWeight = 0
 		return
 	}
-	lb.nodesMutex.Lock()
 	for _, in := range ins {
-		if old, ok := lb.nodes[in.Hostname]; ok && old.updated == in.LastTs {
-			nodes[in.Hostname] = old
-			totalConns += old.currentConns
-			totalWeight += old.fixedWeight
-		} else {
-			meta := in.Metadata
-			weight, err := strconv.ParseInt(meta[model.MetaWeight], 10, 32)
-			if err != nil {
-				log.Errorf("instance(%+v) strconv.ParseInt(weight:%s) error(%v)", in, meta[model.MetaWeight], err)
-				continue
+		weight := in.Weight
+		if weight <= 0 && in.Metadata != nil {
+			if w, err := strconv.ParseInt(in.Metadata[model.MetaWeight], 10, 32); err == nil && w > 0 {
+				weight = w
 			}
-			conns, err := strconv.ParseInt(meta[model.MetaConnCount], 10, 32)
-			if err != nil {
-				log.Errorf("instance(%+v) strconv.ParseInt(conns:%s) error(%v)", in, meta[model.MetaConnCount], err)
-				continue
-			}
-			nodes[in.Hostname] = &weightedNode{
-				region:       in.Region,
-				hostname:     in.Hostname,
-				fixedWeight:  weight,
-				currentConns: conns,
-				addrs:        strings.Split(meta[model.MetaAddrs], ","),
-				updated:      in.LastTs,
-			}
-			totalConns += conns
-			totalWeight += weight
 		}
+		if weight <= 0 {
+			weight = _minWeight
+		}
+		var conns int64
+		if old, ok := lb.nodes[in.ServerID]; ok {
+			conns = old.currentConns
+		}
+		if in.Metadata != nil && in.Metadata[model.MetaConnCount] != "" {
+			if c, err := strconv.ParseInt(in.Metadata[model.MetaConnCount], 10, 32); err == nil {
+				conns = c
+			}
+		}
+		addrs := in.Addrs
+		if len(addrs) == 0 && in.Metadata != nil && in.Metadata[model.MetaAddrs] != "" {
+			addrs = strings.Split(in.Metadata[model.MetaAddrs], ",")
+		}
+		nodes[in.ServerID] = &weightedNode{
+			region:       in.Region,
+			hostname:     in.ServerID,
+			fixedWeight:  weight,
+			currentConns: conns,
+			addrs:        addrs,
+		}
+		totalConns += conns
+		totalWeight += weight
+	}
+	if len(nodes) == 0 {
+		log.Warningf("load balancer update produced 0 valid nodes")
 	}
 	lb.nodes = nodes
 	lb.totalConns = totalConns
 	lb.totalWeight = totalWeight
-	lb.nodesMutex.Unlock()
 }

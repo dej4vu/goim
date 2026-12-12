@@ -4,6 +4,9 @@ GOBUILD=$(GOCMD) build
 GOTEST=$(GOCMD) test
 
 all: test build
+proto:
+	$(GOCMD) generate ./api
+
 build:
 	rm -rf target/
 	mkdir target/

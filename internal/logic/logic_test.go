@@ -6,11 +6,12 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Terry-Mao/goim/internal/logic/conf"
+	"github.com/dej4vu/goim/internal/logic/conf"
 )
 
 var (
-	lg *Logic
+	lg       *Logic
+	hasInfra bool
 )
 
 func TestMain(m *testing.M) {
@@ -21,9 +22,9 @@ func TestMain(m *testing.M) {
 	if err := conf.Init(); err != nil {
 		panic(err)
 	}
-	lg = New(conf.Conf)
-	if err := lg.Ping(context.TODO()); err != nil {
-		panic(err)
+	lg = NewWithEtcd(conf.Conf, nil, false)
+	if err := lg.Ping(context.TODO()); err == nil {
+		hasInfra = true
 	}
 	os.Exit(m.Run())
 }

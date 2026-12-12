@@ -6,10 +6,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bilibili/discovery/naming"
-	xtime "github.com/Terry-Mao/goim/pkg/time"
-
 	"github.com/BurntSushi/toml"
+	"github.com/dej4vu/goim/internal/registry/etcd"
+	xtime "github.com/dej4vu/goim/pkg/time"
 )
 
 var (
@@ -47,24 +46,36 @@ func Init() (err error) {
 // Default new a config with specified defualt value.
 func Default() *Config {
 	return &Config{
-		Env:       &Env{Region: region, Zone: zone, DeployEnv: deployEnv, Host: host, Weight: weight},
-		Discovery: &naming.Config{Region: region, Zone: zone, Env: deployEnv, Host: host},
+		Env:  &Env{Region: region, Zone: zone, DeployEnv: deployEnv, Host: host, Weight: weight},
+		Etcd: etcd.DefaultConfig(),
+		Auth: &Auth{
+			Mode:        "none",
+			ClockSkew:   xtime.Duration(5 * time.Second),
+			OneTime:     false,
+			RequireRoom: false,
+		},
 		HTTPServer: &HTTPServer{
 			Network:      "tcp",
-			Addr:         "3111",
+			Addr:         ":3111",
 			ReadTimeout:  xtime.Duration(time.Second),
 			WriteTimeout: xtime.Duration(time.Second),
 		},
 		RPCClient: &RPCClient{Dial: xtime.Duration(time.Second), Timeout: xtime.Duration(time.Second)},
 		RPCServer: &RPCServer{
 			Network:           "tcp",
-			Addr:              "3119",
+			Addr:              ":3119",
 			Timeout:           xtime.Duration(time.Second),
 			IdleTimeout:       xtime.Duration(time.Second * 60),
 			MaxLifeTime:       xtime.Duration(time.Hour * 2),
 			ForceCloseWait:    xtime.Duration(time.Second * 20),
 			KeepAliveInterval: xtime.Duration(time.Second * 60),
 			KeepAliveTimeout:  xtime.Duration(time.Second * 20),
+		},
+		Kafka: &Kafka{
+			Topic:        "goim-push-topic",
+			Brokers:      []string{"127.0.0.1:9092"},
+			BatchTimeout: xtime.Duration(10 * time.Millisecond),
+			BatchSize:    100,
 		},
 		Backoff: &Backoff{MaxDelay: 300, BaseDelay: 3, Factor: 1.8, Jitter: 1.3},
 	}
@@ -73,7 +84,8 @@ func Default() *Config {
 // Config config.
 type Config struct {
 	Env        *Env
-	Discovery  *naming.Config
+	Etcd       *etcd.Config
+	Auth       *Auth
 	RPCClient  *RPCClient
 	RPCServer  *RPCServer
 	HTTPServer *HTTPServer
@@ -82,6 +94,15 @@ type Config struct {
 	Node       *Node
 	Backoff    *Backoff
 	Regions    map[string][]string
+}
+
+// Auth configures WS ticket authentication on Logic.Connect.
+type Auth struct {
+	Mode        string
+	Secret      string
+	ClockSkew   xtime.Duration
+	OneTime     bool
+	RequireRoom bool
 }
 
 // Env is env config.
@@ -129,8 +150,11 @@ type Redis struct {
 
 // Kafka .
 type Kafka struct {
-	Topic   string
-	Brokers []string
+	Topic        string
+	Brokers      []string
+	BatchTimeout xtime.Duration
+	BatchSize    int
+	RequiredAcks int
 }
 
 // RPCClient is RPC client config.
@@ -155,6 +179,7 @@ type RPCServer struct {
 type HTTPServer struct {
 	Network      string
 	Addr         string
+	AuthToken    string
 	ReadTimeout  xtime.Duration
 	WriteTimeout xtime.Duration
 }

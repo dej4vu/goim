@@ -3,16 +3,17 @@ package job
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"sync/atomic"
 	"time"
 
-	"github.com/Terry-Mao/goim/api/comet"
-	"github.com/Terry-Mao/goim/internal/job/conf"
-	"github.com/bilibili/discovery/naming"
+	"github.com/dej4vu/goim/api/comet"
+	"github.com/dej4vu/goim/internal/job/conf"
+	"github.com/dej4vu/goim/internal/registry/etcd"
 
 	log "github.com/golang/glog"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 )
 
@@ -31,17 +32,23 @@ const (
 	grpcInitialConnWindowSize = 1 << 24
 )
 
-func newCometClient(addr string) (comet.CometClient, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(time.Second))
-	defer cancel()
-	conn, err := grpc.DialContext(ctx, addr,
+func newCometClient(addr string) (comet.CometClient, *grpc.ClientConn, error) {
+	conn, err := grpc.NewClient(addr,
 		[]grpc.DialOption{
-			grpc.WithInsecure(),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithInitialWindowSize(grpcInitialWindowSize),
 			grpc.WithInitialConnWindowSize(grpcInitialConnWindowSize),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(grpcMaxCallMsgSize)),
 			grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(grpcMaxSendMsgSize)),
-			grpc.WithBackoffMaxDelay(grpcBackoffMaxDelay),
+			grpc.WithConnectParams(grpc.ConnectParams{
+				Backoff: backoff.Config{
+					BaseDelay:  time.Second,
+					Multiplier: 1.6,
+					Jitter:     0.2,
+					MaxDelay:   grpcBackoffMaxDelay,
+				},
+				MinConnectTimeout: time.Second,
+			}),
 			grpc.WithKeepaliveParams(keepalive.ClientParameters{
 				Time:                grpcKeepAliveTime,
 				Timeout:             grpcKeepAliveTimeout,
@@ -50,20 +57,24 @@ func newCometClient(addr string) (comet.CometClient, error) {
 		}...,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return comet.NewCometClient(conn), err
+	return comet.NewCometClient(conn), conn, nil
 }
 
 // Comet is a comet.
 type Comet struct {
 	serverID      string
+	addr          string
 	client        comet.CometClient
+	conn          *grpc.ClientConn
 	pushChan      []chan *comet.PushMsgReq
 	roomChan      []chan *comet.BroadcastRoomReq
+	kickChan      []chan *comet.KickReq
 	broadcastChan chan *comet.BroadcastReq
 	pushChanNum   uint64
 	roomChanNum   uint64
+	kickChanNum   uint64
 	routineSize   uint64
 
 	ctx    context.Context
@@ -71,26 +82,21 @@ type Comet struct {
 }
 
 // NewComet new a comet.
-func NewComet(in *naming.Instance, c *conf.Comet) (*Comet, error) {
+func NewComet(in *etcd.Instance, c *conf.Comet) (*Comet, error) {
+	if in == nil || in.ServerID == "" || in.Addr == "" {
+		return nil, fmt.Errorf("invalid comet instance: %+v", in)
+	}
 	cmt := &Comet{
-		serverID:      in.Hostname,
+		serverID:      in.ServerID,
+		addr:          in.Addr,
 		pushChan:      make([]chan *comet.PushMsgReq, c.RoutineSize),
 		roomChan:      make([]chan *comet.BroadcastRoomReq, c.RoutineSize),
+		kickChan:      make([]chan *comet.KickReq, c.RoutineSize),
 		broadcastChan: make(chan *comet.BroadcastReq, c.RoutineSize),
 		routineSize:   uint64(c.RoutineSize),
 	}
-	var grpcAddr string
-	for _, addrs := range in.Addrs {
-		u, err := url.Parse(addrs)
-		if err == nil && u.Scheme == "grpc" {
-			grpcAddr = u.Host
-		}
-	}
-	if grpcAddr == "" {
-		return nil, fmt.Errorf("invalid grpc address:%v", in.Addrs)
-	}
 	var err error
-	if cmt.client, err = newCometClient(grpcAddr); err != nil {
+	if cmt.client, cmt.conn, err = newCometClient(in.Addr); err != nil {
 		return nil, err
 	}
 	cmt.ctx, cmt.cancel = context.WithCancel(context.Background())
@@ -98,7 +104,8 @@ func NewComet(in *naming.Instance, c *conf.Comet) (*Comet, error) {
 	for i := 0; i < c.RoutineSize; i++ {
 		cmt.pushChan[i] = make(chan *comet.PushMsgReq, c.RoutineChan)
 		cmt.roomChan[i] = make(chan *comet.BroadcastRoomReq, c.RoutineChan)
-		go cmt.process(cmt.pushChan[i], cmt.roomChan[i], cmt.broadcastChan)
+		cmt.kickChan[i] = make(chan *comet.KickReq, c.RoutineChan)
+		go cmt.process(cmt.pushChan[i], cmt.roomChan[i], cmt.kickChan[i], cmt.broadcastChan)
 	}
 	return cmt, nil
 }
@@ -106,51 +113,93 @@ func NewComet(in *naming.Instance, c *conf.Comet) (*Comet, error) {
 // Push push a user message.
 func (c *Comet) Push(arg *comet.PushMsgReq) (err error) {
 	idx := atomic.AddUint64(&c.pushChanNum, 1) % c.routineSize
-	c.pushChan[idx] <- arg
+	select {
+	case c.pushChan[idx] <- arg:
+	case <-c.ctx.Done():
+		return ErrComet
+	}
 	return
 }
 
 // BroadcastRoom broadcast a room message.
 func (c *Comet) BroadcastRoom(arg *comet.BroadcastRoomReq) (err error) {
 	idx := atomic.AddUint64(&c.roomChanNum, 1) % c.routineSize
-	c.roomChan[idx] <- arg
+	select {
+	case c.roomChan[idx] <- arg:
+	case <-c.ctx.Done():
+		return ErrComet
+	}
 	return
 }
 
 // Broadcast broadcast a message.
 func (c *Comet) Broadcast(arg *comet.BroadcastReq) (err error) {
-	c.broadcastChan <- arg
+	select {
+	case c.broadcastChan <- arg:
+	case <-c.ctx.Done():
+		return ErrComet
+	}
 	return
 }
 
-func (c *Comet) process(pushChan chan *comet.PushMsgReq, roomChan chan *comet.BroadcastRoomReq, broadcastChan chan *comet.BroadcastReq) {
+// Kick force disconnects specified keys on this comet.
+func (c *Comet) Kick(arg *comet.KickReq) (err error) {
+	idx := atomic.AddUint64(&c.kickChanNum, 1) % c.routineSize
+	select {
+	case c.kickChan[idx] <- arg:
+	case <-c.ctx.Done():
+		return ErrComet
+	}
+	return
+}
+
+const cometRPCTimeout = 5 * time.Second
+
+func (c *Comet) process(pushChan chan *comet.PushMsgReq, roomChan chan *comet.BroadcastRoomReq, kickChan chan *comet.KickReq, broadcastChan chan *comet.BroadcastReq) {
 	for {
 		select {
 		case broadcastArg := <-broadcastChan:
-			_, err := c.client.Broadcast(context.Background(), &comet.BroadcastReq{
+			ctx, cancel := context.WithTimeout(c.ctx, cometRPCTimeout)
+			_, err := c.client.Broadcast(ctx, &comet.BroadcastReq{
 				Proto:   broadcastArg.Proto,
 				ProtoOp: broadcastArg.ProtoOp,
 				Speed:   broadcastArg.Speed,
 			})
+			cancel()
 			if err != nil {
 				log.Errorf("c.client.Broadcast(%s, reply) serverId:%s error(%v)", broadcastArg, c.serverID, err)
 			}
 		case roomArg := <-roomChan:
-			_, err := c.client.BroadcastRoom(context.Background(), &comet.BroadcastRoomReq{
+			ctx, cancel := context.WithTimeout(c.ctx, cometRPCTimeout)
+			_, err := c.client.BroadcastRoom(ctx, &comet.BroadcastRoomReq{
 				RoomID: roomArg.RoomID,
 				Proto:  roomArg.Proto,
 			})
+			cancel()
 			if err != nil {
 				log.Errorf("c.client.BroadcastRoom(%s, reply) serverId:%s error(%v)", roomArg, c.serverID, err)
 			}
 		case pushArg := <-pushChan:
-			_, err := c.client.PushMsg(context.Background(), &comet.PushMsgReq{
+			ctx, cancel := context.WithTimeout(c.ctx, cometRPCTimeout)
+			_, err := c.client.PushMsg(ctx, &comet.PushMsgReq{
 				Keys:    pushArg.Keys,
 				Proto:   pushArg.Proto,
 				ProtoOp: pushArg.ProtoOp,
 			})
+			cancel()
 			if err != nil {
 				log.Errorf("c.client.PushMsg(%s, reply) serverId:%s error(%v)", pushArg, c.serverID, err)
+			}
+		case kickArg := <-kickChan:
+			ctx, cancel := context.WithTimeout(c.ctx, cometRPCTimeout)
+			_, err := c.client.Kick(ctx, &comet.KickReq{
+				Keys:   kickArg.Keys,
+				Proto:  kickArg.Proto,
+				Reason: kickArg.Reason,
+			})
+			cancel()
+			if err != nil {
+				log.Errorf("c.client.Kick(%v) serverId:%s error(%v)", kickArg, c.serverID, err)
 			}
 		case <-c.ctx.Done():
 			return
@@ -160,8 +209,11 @@ func (c *Comet) process(pushChan chan *comet.PushMsgReq, roomChan chan *comet.Br
 
 // Close close the resources.
 func (c *Comet) Close() (err error) {
-	finish := make(chan bool)
+	finish := make(chan struct{}, 1)
+	stopPoll := make(chan struct{})
 	go func() {
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
 		for {
 			n := len(c.broadcastChan)
 			for _, ch := range c.pushChan {
@@ -170,11 +222,18 @@ func (c *Comet) Close() (err error) {
 			for _, ch := range c.roomChan {
 				n += len(ch)
 			}
+			for _, ch := range c.kickChan {
+				n += len(ch)
+			}
 			if n == 0 {
-				finish <- true
+				finish <- struct{}{}
 				return
 			}
-			time.Sleep(time.Second)
+			select {
+			case <-stopPoll:
+				return
+			case <-ticker.C:
+			}
 		}
 	}()
 	select {
@@ -183,6 +242,10 @@ func (c *Comet) Close() (err error) {
 	case <-time.After(5 * time.Second):
 		err = fmt.Errorf("close comet(server:%s push:%d room:%d broadcast:%d) timeout", c.serverID, len(c.pushChan), len(c.roomChan), len(c.broadcastChan))
 	}
+	close(stopPoll)
 	c.cancel()
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
 	return
 }

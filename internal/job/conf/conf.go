@@ -5,9 +5,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/bilibili/discovery/naming"
 	"github.com/BurntSushi/toml"
-	xtime "github.com/Terry-Mao/goim/pkg/time"
+	"github.com/dej4vu/goim/internal/registry/etcd"
+	xtime "github.com/dej4vu/goim/pkg/time"
 )
 
 var (
@@ -41,9 +41,17 @@ func Init() (err error) {
 // Default new a config with specified defualt value.
 func Default() *Config {
 	return &Config{
-		Env:       &Env{Region: region, Zone: zone, DeployEnv: deployEnv, Host: host},
-		Discovery: &naming.Config{Region: region, Zone: zone, Env: deployEnv, Host: host},
-		Comet:     &Comet{RoutineChan: 1024, RoutineSize: 32},
+		Env:   &Env{Region: region, Zone: zone, DeployEnv: deployEnv, Host: host},
+		Etcd:  etcd.DefaultConfig(),
+		Comet: &Comet{RoutineChan: 1024, RoutineSize: 32},
+		Kafka: &Kafka{
+			Topic:    "goim-push-topic",
+			Group:    "goim-push-group-job",
+			Brokers:  []string{"127.0.0.1:9092"},
+			MinBytes: 1,
+			MaxBytes: 10 << 20,
+			MaxWait:  xtime.Duration(250 * time.Millisecond),
+		},
 		Room: &Room{
 			Batch:  20,
 			Signal: xtime.Duration(time.Second),
@@ -54,11 +62,11 @@ func Default() *Config {
 
 // Config is job config.
 type Config struct {
-	Env       *Env
-	Kafka     *Kafka
-	Discovery *naming.Config
-	Comet     *Comet
-	Room      *Room
+	Env   *Env
+	Kafka *Kafka
+	Etcd  *etcd.Config
+	Comet *Comet
+	Room  *Room
 }
 
 // Room is room config.
@@ -76,9 +84,12 @@ type Comet struct {
 
 // Kafka is kafka config.
 type Kafka struct {
-	Topic   string
-	Group   string
-	Brokers []string
+	Topic    string
+	Group    string
+	Brokers  []string
+	MinBytes int
+	MaxBytes int
+	MaxWait  xtime.Duration
 }
 
 // Env is env config.

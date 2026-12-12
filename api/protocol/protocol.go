@@ -3,10 +3,10 @@ package protocol
 import (
 	"errors"
 
-	"github.com/Terry-Mao/goim/pkg/bufio"
-	"github.com/Terry-Mao/goim/pkg/bytes"
-	"github.com/Terry-Mao/goim/pkg/encoding/binary"
-	"github.com/Terry-Mao/goim/pkg/websocket"
+	"github.com/dej4vu/goim/pkg/bufio"
+	"github.com/dej4vu/goim/pkg/bytes"
+	"github.com/dej4vu/goim/pkg/encoding/binary"
+	"github.com/dej4vu/goim/pkg/websocket"
 )
 
 const (

@@ -8,6 +8,9 @@ import (
 )
 
 func TestPushKeys(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis/kafka unavailable")
+	}
 	var (
 		c    = context.TODO()
 		op   = int32(100)
@@ -19,6 +22,9 @@ func TestPushKeys(t *testing.T) {
 }
 
 func TestPushMids(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis/kafka unavailable")
+	}
 	var (
 		c    = context.TODO()
 		op   = int32(100)
@@ -30,6 +36,9 @@ func TestPushMids(t *testing.T) {
 }
 
 func TestPushRoom(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis/kafka unavailable")
+	}
 	var (
 		c    = context.TODO()
 		op   = int32(100)
@@ -42,6 +51,9 @@ func TestPushRoom(t *testing.T) {
 }
 
 func TestPushAll(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis/kafka unavailable")
+	}
 	var (
 		c     = context.TODO()
 		op    = int32(100)

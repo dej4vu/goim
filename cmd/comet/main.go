@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
-	"math/rand"
 	"net"
 	"os"
 	"os/signal"
@@ -14,19 +12,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bilibili/discovery/naming"
-	resolver "github.com/bilibili/discovery/naming/grpc"
-	"github.com/Terry-Mao/goim/internal/comet"
-	"github.com/Terry-Mao/goim/internal/comet/conf"
-	"github.com/Terry-Mao/goim/internal/comet/grpc"
-	md "github.com/Terry-Mao/goim/internal/logic/model"
-	"github.com/Terry-Mao/goim/pkg/ip"
+	"github.com/dej4vu/goim/internal/comet"
+	"github.com/dej4vu/goim/internal/comet/conf"
+	"github.com/dej4vu/goim/internal/comet/grpc"
+	md "github.com/dej4vu/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/registry/etcd"
+	"github.com/dej4vu/goim/pkg/ip"
 	log "github.com/golang/glog"
 )
 
 const (
-	ver   = "2.0.0"
-	appid = "goim.comet"
+	ver = "2.1.0"
 )
 
 func main() {
@@ -34,15 +30,15 @@ func main() {
 	if err := conf.Init(); err != nil {
 		panic(err)
 	}
-	rand.Seed(time.Now().UTC().UnixNano())
 	runtime.GOMAXPROCS(runtime.NumCPU())
-	println(conf.Conf.Debug)
 	log.Infof("goim-comet [version: %s env: %+v] start", ver, conf.Conf.Env)
-	// register discovery
-	dis := naming.New(conf.Conf.Discovery)
-	resolver.Register(dis)
+	etcdCli, err := etcd.NewClient(conf.Conf.Etcd)
+	if err != nil {
+		panic(err)
+	}
+	defer etcdCli.Close()
 	// new comet server
-	srv := comet.NewServer(conf.Conf)
+	srv := comet.NewServerWithEtcd(conf.Conf, etcdCli, false)
 	if err := comet.InitWhitelist(conf.Conf.Whitelist); err != nil {
 		panic(err)
 	}
@@ -59,7 +55,7 @@ func main() {
 	}
 	// new grpc server
 	rpcSrv := grpc.New(conf.Conf.RPCServer, srv)
-	cancel := register(dis, srv)
+	reg := register(etcdCli)
 	// signal
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGINT)
@@ -68,7 +64,11 @@ func main() {
 		log.Infof("goim-comet get a signal %s", s.String())
 		switch s {
 		case syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGINT:
-			if cancel != nil {
+			if reg != nil {
+				deregCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if err := reg.Close(deregCtx); err != nil {
+					log.Errorf("etcd deregister comet error(%v)", err)
+				}
 				cancel()
 			}
 			rpcSrv.GracefulStop()
@@ -83,52 +83,31 @@ func main() {
 	}
 }
 
-func register(dis *naming.Discovery, srv *comet.Server) context.CancelFunc {
+func register(etcdCli *etcd.Client) *etcd.Registrar {
 	env := conf.Conf.Env
 	addr := ip.InternalIP()
 	_, port, _ := net.SplitHostPort(conf.Conf.RPCServer.Addr)
-	ins := &naming.Instance{
+	ins := &etcd.Instance{
+		ServerID: env.Host,
 		Region:   env.Region,
 		Zone:     env.Zone,
 		Env:      env.DeployEnv,
-		Hostname: env.Host,
-		AppID:    appid,
-		Addrs: []string{
-			"grpc://" + addr + ":" + port,
-		},
+		Addr:     net.JoinHostPort(addr, port),
+		Weight:   env.Weight,
+		Offline:  env.Offline,
+		Addrs:    env.Addrs,
 		Metadata: map[string]string{
 			md.MetaWeight:  strconv.FormatInt(env.Weight, 10),
 			md.MetaOffline: strconv.FormatBool(env.Offline),
 			md.MetaAddrs:   strings.Join(env.Addrs, ","),
 		},
 	}
-	cancel, err := dis.Register(ins)
+	target := etcd.ServiceTarget(conf.Conf.Etcd.Prefix, env.DeployEnv, env.Zone, etcd.ServiceComet)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reg, err := etcd.Register(ctx, etcdCli, target, ins, conf.Conf.Etcd.LeaseTTL)
 	if err != nil {
 		panic(err)
 	}
-	// renew discovery metadata
-	go func() {
-		for {
-			var (
-				err   error
-				conns int
-				ips   = make(map[string]struct{})
-			)
-			for _, bucket := range srv.Buckets() {
-				for ip := range bucket.IPCount() {
-					ips[ip] = struct{}{}
-				}
-				conns += bucket.ChannelCount()
-			}
-			ins.Metadata[md.MetaConnCount] = fmt.Sprint(conns)
-			ins.Metadata[md.MetaIPCount] = fmt.Sprint(len(ips))
-			if err = dis.Set(ins); err != nil {
-				log.Errorf("dis.Set(%+v) error(%v)", ins, err)
-				time.Sleep(time.Second)
-				continue
-			}
-			time.Sleep(time.Second * 10)
-		}
-	}()
-	return cancel
+	return reg
 }

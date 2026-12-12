@@ -2,14 +2,18 @@ package logic
 
 import (
 	"context"
-	"strconv"
+	"fmt"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/Terry-Mao/goim/internal/logic/conf"
-	"github.com/Terry-Mao/goim/internal/logic/dao"
-	"github.com/Terry-Mao/goim/internal/logic/model"
-	"github.com/bilibili/discovery/naming"
+	"github.com/dej4vu/goim/internal/logic/auth"
+	"github.com/dej4vu/goim/internal/logic/conf"
+	"github.com/dej4vu/goim/internal/logic/dao"
+	"github.com/dej4vu/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/registry/etcd"
 	log "github.com/golang/glog"
+	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
 const (
@@ -19,27 +23,76 @@ const (
 
 // Logic struct
 type Logic struct {
-	c   *conf.Config
-	dis *naming.Discovery
-	dao *dao.Dao
+	c            *conf.Config
+	etcdCli      *clientv3.Client
+	ownEtcdCli   bool
+	dao          *dao.Dao
+	authVerifier *auth.Verifier
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	// online
+	mu         sync.RWMutex
 	totalIPs   int64
 	totalConns int64
 	roomCount  map[string]int32
 	// load balancer
-	nodes        []*naming.Instance
+	nodes        []*etcd.Instance
 	loadBalancer *LoadBalancer
 	regions      map[string]string // province -> region
 }
 
 // New init
 func New(c *conf.Config) (l *Logic) {
+	var cli *clientv3.Client
+	var own bool
+	if c.Etcd != nil && len(c.Etcd.Endpoints) > 0 {
+		var err error
+		cli, err = etcd.NewClient(c.Etcd)
+		if err != nil {
+			panic(err)
+		}
+		own = true
+	}
+	return NewWithEtcd(c, cli, own)
+}
+
+// NewWithEtcd initializes Logic using an existing etcd client (may be nil in unit tests).
+func NewWithEtcd(c *conf.Config, etcdCli *clientv3.Client, ownEtcdCli bool) (l *Logic) {
+	ctx, cancel := context.WithCancel(context.Background())
 	l = &Logic{
 		c:            c,
+		etcdCli:      etcdCli,
+		ownEtcdCli:   ownEtcdCli,
 		dao:          dao.New(c),
-		dis:          naming.New(c.Discovery),
+		ctx:          ctx,
+		cancel:       cancel,
+		roomCount:    make(map[string]int32),
 		loadBalancer: NewLoadBalancer(),
 		regions:      make(map[string]string),
+	}
+	if c.Auth != nil {
+		mode := strings.ToLower(strings.TrimSpace(c.Auth.Mode))
+		switch mode {
+		case "ticket":
+			verifier, err := auth.NewVerifier(c.Auth.Secret, time.Duration(c.Auth.ClockSkew))
+			if err != nil {
+				panic(err)
+			}
+			l.authVerifier = verifier
+		case "":
+			if c.Auth.Secret != "" {
+				verifier, err := auth.NewVerifier(c.Auth.Secret, time.Duration(c.Auth.ClockSkew))
+				if err != nil {
+					panic(err)
+				}
+				l.authVerifier = verifier
+			}
+		case "none":
+		default:
+			panic(fmt.Errorf("unknown auth mode: %q (expected \"ticket\" or \"none\")", c.Auth.Mode))
+		}
 	}
 	l.initRegions()
 	l.initNodes()
@@ -55,7 +108,15 @@ func (l *Logic) Ping(c context.Context) (err error) {
 
 // Close close resources.
 func (l *Logic) Close() {
-	l.dao.Close()
+	if l.cancel != nil {
+		l.cancel()
+	}
+	if l.dao != nil {
+		_ = l.dao.Close()
+	}
+	if l.ownEtcdCli && l.etcdCli != nil {
+		_ = l.etcdCli.Close()
+	}
 }
 
 func (l *Logic) initRegions() {
@@ -67,95 +128,101 @@ func (l *Logic) initRegions() {
 }
 
 func (l *Logic) initNodes() {
-	res := l.dis.Build("goim.comet")
-	event := res.Watch()
+	if l.etcdCli == nil {
+		return
+	}
+	prefix := ""
+	if l.c.Etcd != nil {
+		prefix = l.c.Etcd.Prefix
+	}
+	target := etcd.ServiceTarget(prefix, l.c.Env.DeployEnv, l.c.Env.Zone, etcd.ServiceComet)
+	watchCh, err := etcd.WatchInstances(l.ctx, l.etcdCli, target)
+	if err != nil {
+		log.Errorf("etcd watch comet(%s) error(%v)", target, err)
+		return
+	}
 	select {
-	case _, ok := <-event:
+	case ins, ok := <-watchCh:
 		if ok {
-			l.newNodes(res)
+			l.updateNodes(ins)
 		} else {
-			panic("discovery watch failed")
+			log.Error("etcd watch comet channel closed on startup")
+			return
 		}
-	case <-time.After(10 * time.Second):
-		log.Error("discovery start timeout")
+	case <-time.After(3 * time.Second):
+		log.Warning("etcd watch comet initial sync timeout, continuing asynchronously")
 	}
 	go func() {
 		for {
-			if _, ok := <-event; !ok {
+			select {
+			case <-l.ctx.Done():
 				return
+			case ins, ok := <-watchCh:
+				if !ok {
+					return
+				}
+				l.updateNodes(ins)
 			}
-			l.newNodes(res)
 		}
 	}()
 }
 
-func (l *Logic) newNodes(res naming.Resolver) {
-	if zoneIns, ok := res.Fetch(); ok {
-		var (
-			totalConns int64
-			totalIPs   int64
-			allIns     []*naming.Instance
-		)
-		for _, zins := range zoneIns.Instances {
-			for _, ins := range zins {
-				if ins.Metadata == nil {
-					log.Errorf("node instance metadata is empty(%+v)", ins)
-					continue
-				}
-				offline, err := strconv.ParseBool(ins.Metadata[model.MetaOffline])
-				if err != nil || offline {
-					log.Warningf("strconv.ParseBool(offline:%t) error(%v)", offline, err)
-					continue
-				}
-				conns, err := strconv.ParseInt(ins.Metadata[model.MetaConnCount], 10, 32)
-				if err != nil {
-					log.Errorf("strconv.ParseInt(conns:%d) error(%v)", conns, err)
-					continue
-				}
-				ips, err := strconv.ParseInt(ins.Metadata[model.MetaIPCount], 10, 32)
-				if err != nil {
-					log.Errorf("strconv.ParseInt(ips:%d) error(%v)", ips, err)
-					continue
-				}
-				totalConns += conns
-				totalIPs += ips
-				allIns = append(allIns, ins)
-			}
+func (l *Logic) updateNodes(ins []*etcd.Instance) {
+	active := make([]*etcd.Instance, 0, len(ins))
+	for _, node := range ins {
+		if node == nil || node.Offline {
+			continue
 		}
-		l.totalConns = totalConns
-		l.totalIPs = totalIPs
-		l.nodes = allIns
-		l.loadBalancer.Update(allIns)
+		active = append(active, node)
 	}
+	l.mu.Lock()
+	l.nodes = active
+	l.mu.Unlock()
+	l.loadBalancer.Update(active)
 }
 
 func (l *Logic) onlineproc() {
+	ticker := time.NewTicker(_onlineTick)
+	defer ticker.Stop()
 	for {
-		time.Sleep(_onlineTick)
-		if err := l.loadOnline(); err != nil {
-			log.Errorf("onlineproc error(%v)", err)
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-ticker.C:
+			if err := l.loadOnline(); err != nil {
+				log.Errorf("onlineproc error(%v)", err)
+			}
 		}
 	}
 }
 
 func (l *Logic) loadOnline() (err error) {
 	var (
-		roomCount = make(map[string]int32)
+		roomCount  = make(map[string]int32)
+		totalConns int64
 	)
-	for _, server := range l.nodes {
+	l.mu.RLock()
+	nodes := make([]*etcd.Instance, len(l.nodes))
+	copy(nodes, l.nodes)
+	l.mu.RUnlock()
+	for _, server := range nodes {
 		var online *model.Online
-		online, err = l.dao.ServerOnline(context.Background(), server.Hostname)
+		online, err = l.dao.ServerOnline(context.Background(), server.ServerID)
 		if err != nil {
 			return
 		}
-		if time.Since(time.Unix(online.Updated, 0)) > _onlineDeadline {
-			_ = l.dao.DelServerOnline(context.Background(), server.Hostname)
+		if online.Updated > 0 && time.Since(time.Unix(online.Updated, 0)) > _onlineDeadline {
+			_ = l.dao.DelServerOnline(context.Background(), server.ServerID)
 			continue
 		}
 		for roomID, count := range online.RoomCount {
 			roomCount[roomID] += count
+			totalConns += int64(count)
 		}
 	}
+	l.mu.Lock()
 	l.roomCount = roomCount
+	l.totalConns = totalConns
+	l.mu.Unlock()
 	return
 }

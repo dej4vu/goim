@@ -3,7 +3,8 @@ package logic
 import (
 	"context"
 
-	"github.com/Terry-Mao/goim/internal/logic/model"
+	"github.com/dej4vu/goim/api/protocol"
+	"github.com/dej4vu/goim/internal/logic/model"
 
 	log "github.com/golang/glog"
 )
@@ -59,4 +60,62 @@ func (l *Logic) PushRoom(c context.Context, op int32, typ, room string, msg []by
 // PushAll push a message to all.
 func (l *Logic) PushAll(c context.Context, op, speed int32, msg []byte) (err error) {
 	return l.dao.BroadcastMsg(c, op, speed, msg)
+}
+
+// KickKeys forcefully disconnects the given connection keys and clears their routing mappings.
+func (l *Logic) KickKeys(c context.Context, keys []string, reason string, op int32, msg []byte) (err error) {
+	if len(keys) == 0 {
+		return nil
+	}
+	if op == 0 {
+		op = protocol.OpDisconnectReply
+	}
+	servers, err := l.dao.ServersByKeys(c, keys)
+	if err != nil {
+		return
+	}
+	kickByServer := make(map[string][]string)
+	for i, key := range keys {
+		server := servers[i]
+		if server != "" && key != "" {
+			kickByServer[server] = append(kickByServer[server], key)
+			_, _ = l.dao.DelRoomMapping(c, 0, key, server, "")
+		}
+	}
+	for server, skeys := range kickByServer {
+		if err = l.dao.KickMsg(c, op, server, skeys, msg, reason); err != nil {
+			return
+		}
+	}
+	return
+}
+
+// KickMids forcefully disconnects all active connections for the given mids and clears their routing & room audience entries.
+func (l *Logic) KickMids(c context.Context, mids []int64, reason string, op int32, msg []byte) (err error) {
+	if len(mids) == 0 {
+		return nil
+	}
+	if op == 0 {
+		op = protocol.OpDisconnectReply
+	}
+	midKeyServers, err := l.dao.KeysByMidsMap(c, mids)
+	if err != nil {
+		return
+	}
+	kickByServer := make(map[string][]string)
+	for mid, ks := range midKeyServers {
+		for key, server := range ks {
+			if key == "" || server == "" {
+				continue
+			}
+			kickByServer[server] = append(kickByServer[server], key)
+			_, _ = l.dao.DelRoomMapping(c, mid, key, server, "")
+		}
+	}
+	for server, skeys := range kickByServer {
+		if err = l.dao.KickMsg(c, op, server, skeys, msg, reason); err != nil {
+			return
+		}
+	}
+	return
 }

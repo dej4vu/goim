@@ -4,11 +4,14 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Terry-Mao/goim/api/protocol"
+	"github.com/dej4vu/goim/api/protocol"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestConnect(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis/kafka unavailable")
+	}
 	var (
 		server    = "test_server"
 		serverKey = "test_server_key"
@@ -26,10 +29,10 @@ func TestConnect(t *testing.T) {
 	assert.NotZero(t, hb)
 	t.Log(mid, key, roomID, accepts, err)
 	// heartbeat
-	err = lg.Heartbeat(c, mid, key, server)
+	err = lg.Heartbeat(c, mid, key, server, roomID)
 	assert.Nil(t, err)
 	// disconnect
-	has, err := lg.Disconnect(c, mid, key, server)
+	has, err := lg.Disconnect(c, mid, key, server, roomID)
 	assert.Nil(t, err)
 	assert.Equal(t, true, has)
 	// renew

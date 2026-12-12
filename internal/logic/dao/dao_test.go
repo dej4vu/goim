@@ -6,11 +6,12 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Terry-Mao/goim/internal/logic/conf"
+	"github.com/dej4vu/goim/internal/logic/conf"
 )
 
 var (
-	d *Dao
+	d        *Dao
+	hasInfra bool
 )
 
 func TestMain(m *testing.M) {
@@ -22,15 +23,8 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	d = New(conf.Conf)
-	if err := d.Ping(context.TODO()); err != nil {
-		os.Exit(-1)
-	}
-	if err := d.Close(); err != nil {
-		os.Exit(-1)
-	}
 	if err := d.Ping(context.TODO()); err == nil {
-		os.Exit(-1)
+		hasInfra = true
 	}
-	d = New(conf.Conf)
 	os.Exit(m.Run())
 }

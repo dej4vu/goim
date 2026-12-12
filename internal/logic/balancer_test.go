@@ -4,8 +4,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/bilibili/discovery/naming"
-	"github.com/Terry-Mao/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/registry/etcd"
 )
 
 func TestWeightedNode(t *testing.T) {
@@ -31,10 +31,11 @@ func TestWeightedNode(t *testing.T) {
 }
 
 func TestLoadBalancer(t *testing.T) {
-	ss := []*naming.Instance{
-		&naming.Instance{
+	ss := []*etcd.Instance{
+		{
 			Region:   "bj",
-			Hostname: "01",
+			ServerID: "01",
+			Weight:   10,
 			Metadata: map[string]string{
 				model.MetaWeight:    "10",
 				model.MetaConnCount: "240590",
@@ -42,9 +43,10 @@ func TestLoadBalancer(t *testing.T) {
 				model.MetaAddrs:     "ip_bj",
 			},
 		},
-		&naming.Instance{
+		{
 			Region:   "sh",
-			Hostname: "02",
+			ServerID: "02",
+			Weight:   10,
 			Metadata: map[string]string{
 				model.MetaWeight:    "10",
 				model.MetaConnCount: "375420",
@@ -52,9 +54,10 @@ func TestLoadBalancer(t *testing.T) {
 				model.MetaAddrs:     "ip_sh",
 			},
 		},
-		&naming.Instance{
+		{
 			Region:   "gz",
-			Hostname: "03",
+			ServerID: "03",
+			Weight:   10,
 			Metadata: map[string]string{
 				model.MetaWeight:    "10",
 				model.MetaConnCount: "293430",

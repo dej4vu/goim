@@ -1,29 +1,50 @@
-goim v2.0
+goim v2.1 (Modernized Live-Streaming Fork)
 ==============
 
-[![Language](https://img.shields.io/badge/Language-Go-blue.svg)](https://golang.org/)
-[![Build Status](https://github.com/Terry-Mao/goim/workflows/Go/badge.svg)](https://github.com/Terry-Mao/goim/actions)
-[![GoDoc](https://godoc.org/github.com/go-kratos/kratos?status.svg)](https://pkg.go.dev/github.com/Terry-Mao/goim)
-[![Go Report Card](https://goreportcard.com/badge/github.com/Terry-Mao/goim)](https://goreportcard.com/report/github.com/Terry-Mao/goim)
+Forked from `Terry-Mao/goim` and modernized for high-concurrency live-streaming room messaging.
 
-goim is an im server writen in golang.
+## What Changed in This Fork
 
-## Features
- * Light weight
- * High performance
- * Pure Golang
- * Supports single push, multiple push and broadcasting
- * Supports one key to multiple subscribers (Configurable maximum subscribers count)
- * Supports heartbeats (Application heartbeats, TCP, KeepAlive, HTTP long pulling)
- * Supports authentication (Unauthenticated user can't subscribe)
- * Supports multiple protocols (WebSocket，TCP，HTTP）
- * Scalable architecture (Unlimited dynamic job and logic modules)
- * Asynchronous push notification based on Kafka
+### Milestone 1: Dependency & Infrastructure Modernization
+- **Go 1.23+ & Modern gRPC/Protobuf**: Regenerated `api/*` with `google.golang.org/protobuf` and `google.golang.org/grpc` (`protoc-gen-go` + `protoc-gen-go-grpc`), using `grpc.NewClient` and `round_robin` service config.
+- **etcd v3 Registry (`internal/registry/etcd`)**: Completely replaced deprecated `bilibili/discovery` with `go.etcd.io/etcd/client/v3` (`naming/endpoints` + `naming/resolver`).
+  - Key layout: `{prefix}/{env}/{zone}/logic/{serverID}` and `{prefix}/{env}/{zone}/comet/{serverID}`
+  - Automatic lease keepalive & backoff re-registration on disconnect, graceful deregister + lease revoke on `SIGTERM/SIGINT`
+  - Static topology only in etcd (no high-frequency online-count metadata writes); online stats stay in Redis
+  - Fixed `job.cometServers` and `logic.roomCount/nodes` concurrency data races
+- **Kafka (`segmentio/kafka-go`)**: Replaced archived `bsm/sarama-cluster` and `sarama.v1` with `kafka.Writer` (hash partitioner, `10ms` batch timeout) and `kafka.Reader` (low-latency consumer group).
+
+### Milestone 2: Live-Streaming Security & Operations
+- **WS Ticket Authentication (`internal/logic/auth`)**: When `[auth] mode = "ticket"` is enabled in `logic.toml`, `Logic.Connect` verifies HS256 JWT tickets signed by the business backend (`mid`, `room_id`, `exp`, optional `jti`, `session`, `accepts`) and supports optional Redis one-time `jti` anti-replay (`oneTime = true`).
+- **Disable Client Room Switching**: `[protocol] disableChangeRoom = true` (default) rejects `OpChangeRoom` on `Comet` so clients cannot bypass room ticket/ban checks; switching rooms requires reconnecting with a new WS ticket.
+- **Force Kick (`Kick` RPC & HTTP API)**:
+  - `POST /goim/kick/mids?mids=1001&reason=banned`
+  - `POST /goim/kick/keys?keys=<connKey>&reason=banned`
+  - Removes Redis routing & audience entries immediately, dispatches `PushMsg_KICK` via Kafka -> `Job` -> `Comet.Kick`, detaches the channel from its room immediately, flushes an optional `OpDisconnectReply` notice, and closes the connection cleanly without deadlock.
+- **Internal HTTP Auth & Health Check**: Set `[httpServer] authToken` to protect all `/goim/*` endpoints via `X-Goim-Token` or `Authorization: Bearer <token>`; `GET /healthz` is exposed for probes.
+- **Room Online Audience Set**: Connection lifecycle (`Connect` / `Heartbeat` / `Disconnect` / `Kick`) maintains Redis ZSet `room_aud_{roomID}` (`mid -> lastSeenUnix`), queryable via `GET /goim/online/room/audiences?type=live&room=10001&offset=0&limit=50`.
 
 ## Architecture
 ![arch](./docs/arch.png)
 
 ## Quick Start
+
+### 1. Start Local Dependencies (etcd, Redis, Kafka)
+```bash
+docker compose up -d
+```
+
+### 2. Build & Run
+```bash
+make build
+make run
+make stop
+```
+
+### 3. Regenerate Protobuf / gRPC
+```bash
+make proto
+```
 
 ### Build
 ```

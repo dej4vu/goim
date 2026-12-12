@@ -6,23 +6,20 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
+	"time"
 
-	"github.com/bilibili/discovery/naming"
-	resolver "github.com/bilibili/discovery/naming/grpc"
-	"github.com/Terry-Mao/goim/internal/logic"
-	"github.com/Terry-Mao/goim/internal/logic/conf"
-	"github.com/Terry-Mao/goim/internal/logic/grpc"
-	"github.com/Terry-Mao/goim/internal/logic/http"
-	"github.com/Terry-Mao/goim/internal/logic/model"
-	"github.com/Terry-Mao/goim/pkg/ip"
+	"github.com/dej4vu/goim/internal/logic"
+	"github.com/dej4vu/goim/internal/logic/conf"
+	"github.com/dej4vu/goim/internal/logic/grpc"
+	"github.com/dej4vu/goim/internal/logic/http"
+	"github.com/dej4vu/goim/internal/registry/etcd"
+	"github.com/dej4vu/goim/pkg/ip"
 	log "github.com/golang/glog"
 )
 
 const (
-	ver   = "2.0.0"
-	appid = "goim.logic"
+	ver = "2.1.0"
 )
 
 func main() {
@@ -31,14 +28,15 @@ func main() {
 		panic(err)
 	}
 	log.Infof("goim-logic [version: %s env: %+v] start", ver, conf.Conf.Env)
-	// grpc register naming
-	dis := naming.New(conf.Conf.Discovery)
-	resolver.Register(dis)
-	// logic
-	srv := logic.New(conf.Conf)
+	etcdCli, err := etcd.NewClient(conf.Conf.Etcd)
+	if err != nil {
+		panic(err)
+	}
+	defer etcdCli.Close()
+	srv := logic.NewWithEtcd(conf.Conf, etcdCli, false)
 	httpSrv := http.New(conf.Conf.HTTPServer, srv)
 	rpcSrv := grpc.New(conf.Conf.RPCServer, srv)
-	cancel := register(dis, srv)
+	reg := register(etcdCli)
 	// signal
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGINT)
@@ -47,12 +45,16 @@ func main() {
 		log.Infof("goim-logic get a signal %s", s.String())
 		switch s {
 		case syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGINT:
-			if cancel != nil {
+			if reg != nil {
+				deregCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if err := reg.Close(deregCtx); err != nil {
+					log.Errorf("etcd deregister logic error(%v)", err)
+				}
 				cancel()
 			}
-			srv.Close()
 			httpSrv.Close()
 			rpcSrv.GracefulStop()
+			srv.Close()
 			log.Infof("goim-logic [version: %s] exit", ver)
 			log.Flush()
 			return
@@ -63,26 +65,24 @@ func main() {
 	}
 }
 
-func register(dis *naming.Discovery, srv *logic.Logic) context.CancelFunc {
+func register(etcdCli *etcd.Client) *etcd.Registrar {
 	env := conf.Conf.Env
 	addr := ip.InternalIP()
 	_, port, _ := net.SplitHostPort(conf.Conf.RPCServer.Addr)
-	ins := &naming.Instance{
+	ins := &etcd.Instance{
+		ServerID: env.Host,
 		Region:   env.Region,
 		Zone:     env.Zone,
 		Env:      env.DeployEnv,
-		Hostname: env.Host,
-		AppID:    appid,
-		Addrs: []string{
-			"grpc://" + addr + ":" + port,
-		},
-		Metadata: map[string]string{
-			model.MetaWeight: strconv.FormatInt(env.Weight, 10),
-		},
+		Addr:     net.JoinHostPort(addr, port),
+		Weight:   env.Weight,
 	}
-	cancel, err := dis.Register(ins)
+	target := etcd.ServiceTarget(conf.Conf.Etcd.Prefix, env.DeployEnv, env.Zone, etcd.ServiceLogic)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reg, err := etcd.Register(ctx, etcdCli, target, ins, conf.Conf.Etcd.LeaseTTL)
 	if err != nil {
 		panic(err)
 	}
-	return cancel
+	return reg
 }

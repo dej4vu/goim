@@ -1,6 +1,17 @@
 # This is a TOML document. Boom
-[discovery]
-    nodes = ["127.0.0.1:7171"]
+[etcd]
+    endpoints = ["127.0.0.1:2379"]
+    dialTimeout = "5s"
+    prefix = "goim"
+    leaseTTL = 15
+
+[auth]
+    # "ticket" enforces Spring Boot HS256 JWT WS Ticket verification; "none" allows legacy JSON token for local dev
+    mode = "none"
+    secret = "replace-with-shared-hs256-secret"
+    clockSkew = "5s"
+    oneTime = false
+    requireRoom = false
 
 [regions]
     "bj" = ["北京","天津","河北","山东","山西","内蒙古","辽宁","吉林","黑龙江","甘肃","宁夏","新疆"]
@@ -35,12 +46,16 @@
 [httpServer]
     network = "tcp"
     addr = ":3111"
+    # Set a non-empty secret in production to protect /goim/* endpoints via X-Goim-Token or Authorization: Bearer
+    authToken = ""
 	readTimeout = "1s"
 	writeTimeout = "1s"
 
 [kafka]
     topic = "goim-push-topic"
     brokers = ["127.0.0.1:9092"]
+    batchTimeout = "10ms"
+    batchSize = 100
 
 [redis]
     network = "tcp"

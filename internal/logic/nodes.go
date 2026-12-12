@@ -4,15 +4,19 @@ import (
 	"context"
 	"time"
 
-	pb "github.com/Terry-Mao/goim/api/logic"
-	"github.com/Terry-Mao/goim/internal/logic/model"
-	"github.com/bilibili/discovery/naming"
+	pb "github.com/dej4vu/goim/api/logic"
+	"github.com/dej4vu/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/registry/etcd"
 	log "github.com/golang/glog"
 )
 
 // NodesInstances get servers info.
-func (l *Logic) NodesInstances(c context.Context) (res []*naming.Instance) {
-	return l.nodes
+func (l *Logic) NodesInstances(c context.Context) (res []*etcd.Instance) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	res = make([]*etcd.Instance, len(l.nodes))
+	copy(res, l.nodes)
+	return res
 }
 
 // NodesWeighted get node list.

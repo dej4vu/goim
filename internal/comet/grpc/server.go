@@ -5,10 +5,11 @@ import (
 	"net"
 	"time"
 
-	pb "github.com/Terry-Mao/goim/api/comet"
-	"github.com/Terry-Mao/goim/internal/comet"
-	"github.com/Terry-Mao/goim/internal/comet/conf"
-	"github.com/Terry-Mao/goim/internal/comet/errors"
+	pb "github.com/dej4vu/goim/api/comet"
+	"github.com/dej4vu/goim/api/protocol"
+	"github.com/dej4vu/goim/internal/comet"
+	"github.com/dej4vu/goim/internal/comet/conf"
+	"github.com/dej4vu/goim/internal/comet/errors"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
@@ -24,7 +25,7 @@ func New(c *conf.RPCServer, s *comet.Server) *grpc.Server {
 		MaxConnectionAge:      time.Duration(c.MaxLifeTime),
 	})
 	srv := grpc.NewServer(keepParams)
-	pb.RegisterCometServer(srv, &server{s})
+	pb.RegisterCometServer(srv, &server{srv: s})
 	lis, err := net.Listen(c.Network, c.Addr)
 	if err != nil {
 		panic(err)
@@ -38,6 +39,7 @@ func New(c *conf.RPCServer, s *comet.Server) *grpc.Server {
 }
 
 type server struct {
+	pb.UnimplementedCometServer
 	srv *comet.Server
 }
 
@@ -105,4 +107,32 @@ func (s *server) Rooms(ctx context.Context, req *pb.RoomsReq) (*pb.RoomsReply, e
 		}
 	}
 	return &pb.RoomsReply{Rooms: roomIds}, nil
+}
+
+// Kick forcefully disconnects specified connection keys and immediately detaches them from their rooms.
+func (s *server) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickReply, error) {
+	if len(req.Keys) == 0 {
+		return &pb.KickReply{}, nil
+	}
+	kickProto := req.Proto
+	if kickProto == nil && req.Reason != "" {
+		kickProto = &protocol.Proto{
+			Ver:  1,
+			Op:   protocol.OpDisconnectReply,
+			Body: []byte(req.Reason),
+		}
+	}
+	var kicked int32
+	for _, key := range req.Keys {
+		bucket := s.srv.Bucket(key)
+		if bucket == nil {
+			continue
+		}
+		if channel := bucket.Channel(key); channel != nil {
+			bucket.Del(channel)
+			channel.Kick(kickProto)
+			kicked++
+		}
+	}
+	return &pb.KickReply{Kicked: kicked}, nil
 }

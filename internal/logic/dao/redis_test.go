@@ -4,16 +4,22 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Terry-Mao/goim/internal/logic/model"
+	"github.com/dej4vu/goim/internal/logic/model"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestDaopingRedis(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis unavailable")
+	}
 	err := d.pingRedis(context.Background())
 	assert.Nil(t, err)
 }
 
 func TestDaoAddMapping(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis unavailable")
+	}
 	var (
 		c      = context.Background()
 		mid    = int64(1)
@@ -50,6 +56,9 @@ func TestDaoAddMapping(t *testing.T) {
 }
 
 func TestDaoAddServerOnline(t *testing.T) {
+	if !hasInfra {
+		t.Skip("skipping integration test: local redis unavailable")
+	}
 	var (
 		c      = context.Background()
 		server = "test_server"

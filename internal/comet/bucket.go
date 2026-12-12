@@ -4,9 +4,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	pb "github.com/Terry-Mao/goim/api/comet"
-	"github.com/Terry-Mao/goim/api/protocol"
-	"github.com/Terry-Mao/goim/internal/comet/conf"
+	pb "github.com/dej4vu/goim/api/comet"
+	"github.com/dej4vu/goim/api/protocol"
+	"github.com/dej4vu/goim/internal/comet/conf"
 )
 
 // Bucket is a channel holder.
@@ -40,12 +40,18 @@ func NewBucket(c *conf.Bucket) (b *Bucket) {
 
 // ChannelCount channel count in the bucket
 func (b *Bucket) ChannelCount() int {
-	return len(b.chs)
+	b.cLock.RLock()
+	n := len(b.chs)
+	b.cLock.RUnlock()
+	return n
 }
 
 // RoomCount room count in the bucket
 func (b *Bucket) RoomCount() int {
-	return len(b.rooms)
+	b.cLock.RLock()
+	n := len(b.rooms)
+	b.cLock.RUnlock()
+	return n
 }
 
 // RoomsCount get all room id where online number > 0.
@@ -100,13 +106,22 @@ func (b *Bucket) ChangeRoom(nrid string, ch *Channel) (err error) {
 // Put put a channel according with sub key.
 func (b *Bucket) Put(rid string, ch *Channel) (err error) {
 	var (
-		room *Room
-		ok   bool
+		room    *Room
+		oldCh   *Channel
+		oldRoom *Room
+		ok      bool
 	)
 	b.cLock.Lock()
 	// close old channel
 	if dch := b.chs[ch.Key]; dch != nil {
-		dch.Close()
+		oldCh = dch
+		oldRoom = dch.Room
+		dch.Room = nil
+		if b.ipCnts[dch.IP] > 1 {
+			b.ipCnts[dch.IP]--
+		} else {
+			delete(b.ipCnts, dch.IP)
+		}
 	}
 	b.chs[ch.Key] = ch
 	if rid != "" {
@@ -115,23 +130,46 @@ func (b *Bucket) Put(rid string, ch *Channel) (err error) {
 			b.rooms[rid] = room
 		}
 		ch.Room = room
+		ch.RoomID = rid
 	}
 	b.ipCnts[ch.IP]++
 	b.cLock.Unlock()
-	if room != nil {
-		err = room.Put(ch)
+	for room != nil {
+		if err = room.Put(ch); err == nil {
+			break
+		}
+		// Room was concurrently dropped by the last leaving channel; recreate and retry.
+		b.cLock.Lock()
+		if cur, exists := b.chs[ch.Key]; !exists || cur != ch {
+			b.cLock.Unlock()
+			break
+		}
+		if existing, exists := b.rooms[rid]; exists && existing != room {
+			room = existing
+		} else {
+			room = NewRoom(rid)
+			b.rooms[rid] = room
+		}
+		ch.Room = room
+		b.cLock.Unlock()
+	}
+	if oldCh != nil {
+		if oldRoom != nil && oldRoom.Del(oldCh) {
+			b.DelRoom(oldRoom)
+		}
+		oldCh.Close()
 	}
 	return
 }
 
 // Del delete the channel by sub key.
 func (b *Bucket) Del(dch *Channel) {
-	room := dch.Room
+	var room *Room
 	b.cLock.Lock()
-	if ch, ok := b.chs[dch.Key]; ok {
-		if ch == dch {
-			delete(b.chs, ch.Key)
-		}
+	if ch, ok := b.chs[dch.Key]; ok && ch == dch {
+		delete(b.chs, ch.Key)
+		room = ch.Room
+		ch.Room = nil
 		// ip counter
 		if b.ipCnts[ch.IP] > 1 {
 			b.ipCnts[ch.IP]--
