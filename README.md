@@ -41,61 +41,52 @@ make run
 make stop
 ```
 
+Or run each service manually:
+```bash
+nohup target/logic -conf=target/logic.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 > target/logic.log 2>&1 &
+nohup target/comet -conf=target/comet.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 -addrs=127.0.0.1 -debug=true > target/comet.log 2>&1 &
+nohup target/job -conf=target/job.toml -region=sh -zone=sh001 -deploy.env=dev > target/job.log 2>&1 &
+```
+
 ### 3. Regenerate Protobuf / gRPC
 ```bash
 make proto
 ```
 
-### Build
-```
-    make build
-```
-
-### Run
-```
-    make run
-    make stop
-
-    // or
-    nohup target/logic -conf=target/logic.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 2>&1 > target/logic.log &
-    nohup target/comet -conf=target/comet.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 -addrs=127.0.0.1 2>&1 > target/logic.log &
-    nohup target/job -conf=target/job.toml -region=sh -zone=sh001 -deploy.env=dev 2>&1 > target/logic.log &
-
-```
 ### Environment
-```
-    env:
-    export REGION=sh
-    export ZONE=sh001
-    export DEPLOY_ENV=dev
+```bash
+# env
+export REGION=sh
+export ZONE=sh001
+export DEPLOY_ENV=dev
 
-    supervisor:
-    environment=REGION=sh,ZONE=sh001,DEPLOY_ENV=dev
+# supervisor
+environment=REGION=sh,ZONE=sh001,DEPLOY_ENV=dev
 
-    go flag:
-    -region=sh -zone=sh001 deploy.env=dev
+# go flags
+-region=sh -zone=sh001 -deploy.env=dev
 ```
+
 ### Configuration
-You can view the comments in target/comet.toml,logic.toml,job.toml to understand the meaning of the config.
+See comments in `cmd/comet/comet-example.toml`, `cmd/logic/logic-example.toml`, and `cmd/job/job-example.toml` (copied to `target/*.toml` on `make build`).
 
 ### Dependencies
-[Discovery](https://github.com/bilibili/discovery)
+- [Go 1.23+](https://go.dev/dl/)
+- [etcd v3](https://etcd.io/)
+- [Redis](https://redis.io/)
+- [Apache Kafka](https://kafka.apache.org/quickstart)
 
-[Kafka](https://kafka.apache.org/quickstart)
-
-## Document
-[Protocol](./docs/protocol.png)
-
-[English](./README_en.md)
-
-[中文](./README_cn.md)
+## Documentation
+- [中文说明](./README_cn.md)
+- [English README](./README_en.md)
+- [HTTP Push / Kick / Online API (EN)](./docs/en/push.md) | [中文](./docs/push.md)
+- [Comet Client Protocol (EN)](./docs/en/proto.md) | [中文](./docs/proto.md)
+- [Protocol Diagram](./docs/protocol.png)
 
 ## Examples
-Websocket: [Websocket Client Demo](https://github.com/Terry-Mao/goim/tree/master/examples/javascript)
-
-Android: [Android](https://github.com/roamdy/goim-sdk)
-
-iOS: [iOS](https://github.com/roamdy/goim-oc-sdk)
+- WebSocket: [WebSocket Client Demo](./examples/javascript)
+- Android: [Android SDK](https://github.com/roamdy/goim-sdk)
+- iOS: [iOS SDK](https://github.com/roamdy/goim-oc-sdk)
 
 ## Benchmark
 ![benchmark](./docs/benchmark.jpg)
@@ -126,4 +117,4 @@ iOS: [iOS](https://github.com/roamdy/goim-oc-sdk)
 [English](./docs/benchmark_en.md)
 
 ## LICENSE
-goim is is distributed under the terms of the MIT License.
+goim is distributed under the terms of the MIT License.

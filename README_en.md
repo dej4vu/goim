@@ -1,105 +1,74 @@
-goim
+goim v2.1 (Modernized Live-Streaming Fork)
 ==============
-`Terry-Mao/goim` is a IM and push notification server cluster.
 
----------------------------------------
-  * [Features](#features)
-  * [Installing](#installing)
-  * [Configurations](#configurations)
-  * [Examples](#examples)
-  * [Documents](#documents)
-  * [More](#more)
-
----------------------------------------
+`github.com/dej4vu/goim` is a modernized fork of `Terry-Mao/goim`, tailored for high-concurrency live-streaming room messaging and real-time push clusters.
 
 ## Features
- * Light weight
- * High performance
- * Pure Golang
- * Supports single push, multiple push, room push and broadcasting
- * Supports one key to multiple subscribers (Configurable maximum subscribers count)
- * Supports heartbeats (Application heartbeats, TCP, KeepAlive)
- * Supports authentication (Unauthenticated user can't subscribe)
- * Supports multiple protocols (WebSocket，TCP）
- * Scalable architecture (Unlimited dynamic job and logic modules)
- * Asynchronous push notification based on Kafka
+- Lightweight, high-performance, pure Go (Go 1.23+)
+- Single-key, multi-mid, room broadcast, and global broadcast messaging
+- TCP and WebSocket protocols with application & keepalive heartbeats
+- Short-lived HS256 JWT WS Ticket authentication with optional Redis one-time `jti` anti-replay
+- Client room switching disabled by default (`disableChangeRoom = true`) to enforce server-side authorization
+- End-to-end forced kick (`Kick` HTTP/gRPC -> Kafka -> `Job` -> `Comet.Kick`)
+- Real-time room online counts and paginated audience listing via Redis ZSet
+- Horizontally scalable `comet`, `logic`, and `job` layers backed by etcd v3, Redis, and Kafka
 
-## Installing
-### Dependencies
-```sh
-$ yum -y install java-1.7.0-openjdk
+## Architecture
+![arch](./docs/arch.png)
+
+## Quick Start
+
+### 1. Start Local Dependencies (etcd, Redis, Kafka)
+```bash
+docker compose up -d
 ```
 
-### Install Kafka
-
-Please follow the official quick start [here](http://kafka.apache.org/documentation.html#quickstart).
-
-### Install Golang environment
-
-Please follow the official quick start [here](https://golang.org/doc/install).
-
-### Deploy goim
-1.Download goim
-```sh
-$ yum install git
-$ cd $GOPATH/src
-$ git clone https://github.com/Terry-Mao/goim.git
-$ cd $GOPATH/src/goim
-$ go get ./...
+### 2. Build & Run
+```bash
+make build
+make run
+make stop
 ```
 
-2.Install router、logic、comet、job modules(You might need to change the configuration files based on your servers)
-```sh
-$ cd $GOPATH/src/goim/router
-$ go install
-$ cp router-example.conf $GOPATH/bin/router.conf
-$ cp router-log.xml $GOPATH/bin/
-$ cd ../logic/
-$ go install
-$ cp logic-example.conf $GOPATH/bin/logic.conf
-$ cp logic-log.xml $GOPATH/bin/
-$ cd ../comet/
-$ go install
-$ cp comet-example.conf $GOPATH/bin/comet.conf
-$ cp comet-log.xml $GOPATH/bin/
-$ cd ../logic/job/
-$ go install
-$ cp job-example.conf $GOPATH/bin/job.conf
-$ cp job-log.xml $GOPATH/bin/
+Or start each service manually:
+```bash
+nohup target/logic -conf=target/logic.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 > target/logic.log 2>&1 &
+nohup target/comet -conf=target/comet.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 -addrs=127.0.0.1 -debug=true > target/comet.log 2>&1 &
+nohup target/job -conf=target/job.toml -region=sh -zone=sh001 -deploy.env=dev > target/job.log 2>&1 &
 ```
 
-Everything is DONE!
-
-### Run goim
-You may need to change the log files location.
-```sh
-$ cd /$GOPATH/bin
-$ nohup $GOPATH/bin/router -c $GOPATH/bin/router.conf 2>&1 > /data/logs/goim/panic-router.log &
-$ nohup $GOPATH/bin/logic -c $GOPATH/bin/logic.conf 2>&1 > /data/logs/goim/panic-logic.log &
-$ nohup $GOPATH/bin/comet -c $GOPATH/bin/comet.conf 2>&1 > /data/logs/goim/panic-comet.log &
-$ nohup $GOPATH/bin/job -c $GOPATH/bin/job.conf 2>&1 > /data/logs/goim/panic-job.log &
+### 3. Regenerate Protobuf / gRPC
+```bash
+make proto
 ```
 
-If it fails, please check the logs for debugging.
+## Configuration
+See the commented example TOML files:
+- `cmd/logic/logic-example.toml` (etcd, WS Ticket auth, HTTP `authToken`, Kafka, Redis)
+- `cmd/comet/comet-example.toml` (etcd, TCP/WebSocket bindings, `disableChangeRoom`, buckets)
+- `cmd/job/job-example.toml` (etcd, Kafka consumer group)
 
-### Testing
+Running `make build` copies these example files to `target/*.toml`.
 
-Check the push protocols here[push HTTP protocols](./docs/push.md)
+## Cluster Components
+- **comet**: Stateful edge connection layer (TCP/WebSocket) and room fan-out; registers itself in etcd (`{prefix}/{env}/{zone}/comet/{serverID}`).
+- **logic**: Stateless HTTP/gRPC control plane; handles authentication, routing updates, online stats, push/kick enqueueing, and registers in etcd (`{prefix}/{env}/{zone}/logic/{serverID}`).
+- **job**: Consumes push/kick messages from Kafka and fans them out over gRPC to all active `comet` nodes watched from etcd.
+- **Redis**: Stores connection routing (`mid <-> key <-> server`), room online counts, room audience ZSets (`room_aud_{roomID}`), and one-time ticket `jti` keys.
+- **etcd v3**: Service registry and discovery for `logic` and `comet`.
+- **Kafka**: Asynchronous message bus between `logic` and `job`.
 
-## Configurations
-TODO
+## Documentation
+- [Main README](./README.md) | [中文说明](./README_cn.md)
+- [HTTP Push / Kick / Online API](./docs/en/push.md)
+- [Comet Client Protocol](./docs/en/proto.md)
+- [Protocol Diagram](./docs/protocol.png)
+- [Benchmark Report](./docs/benchmark_en.md)
 
 ## Examples
-Websocket: [Websocket Client Demo](https://github.com/Terry-Mao/goim/tree/master/examples/javascript)
+- WebSocket: [WebSocket Client Demo](./examples/javascript)
+- Android: [Android SDK](https://github.com/roamdy/goim-sdk)
+- iOS: [iOS SDK](https://github.com/roamdy/goim-oc-sdk)
 
-Android: [Android SDK](https://github.com/roamdy/goim-sdk)
-
-iOS: [iOS](https://github.com/roamdy/goim-oc-sdk)
-
-## Documents
-[push HTTP protocols](./docs/en/push.md)
-
-[Comet client protocols](./docs/en/proto.md)
-
-##More
-TODO
+## License
+goim is distributed under the terms of the MIT License.

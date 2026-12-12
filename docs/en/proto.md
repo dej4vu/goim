@@ -47,7 +47,7 @@ Binary. Response is same as the request.
 | header Length         | true  | int16 bigendian    | header length |
 | ver        | true  | int16 bigendian    | Protocol version |
 | operation          | true | int32 bigendian | Operation |
-| seq         | true | int32 bigendian | jsonp callback |
+| seq         | true | int32 bigendian | Sequence number |
 | body         | false | binary | $(package lenth) - $(header length) |
 
 ## Operations
@@ -55,6 +55,10 @@ Binary. Response is same as the request.
 | :-----     | :---  |
 | 2 | Client send heartbeat|
 | 3 | Server reply heartbeat|
-| 7 | authentication request |
+| 5 | Downstream message reply |
+| 6 | Server kick / disconnect notice (`OpDisconnectReply`) |
+| 7 | authentication request (HS256 JWT WS Ticket or `{"ticket":"..."}` when `[auth] mode = "ticket"`) |
 | 8 | authentication response |
+| 12 | Client room switch (disabled by default via `disableChangeRoom = true` in `comet.toml`) |
+| 13 | Room switch reply |
 

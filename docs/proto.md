@@ -56,6 +56,9 @@ tcp://DOMAIN
 | 2 | 客户端请求心跳 |
 | 3 | 服务端心跳答复 |
 | 5 | 下行消息 |
-| 7 | auth认证 |
+| 6 | 服务端踢下线/断连通知（`OpDisconnectReply`） |
+| 7 | auth认证（开启 `[auth] mode = "ticket"` 时传入 HS256 JWT Ticket 或 `{"ticket":"..."}`） |
 | 8 | auth认证返回 |
+| 12 | 客户端切换房间（默认在 `comet.toml` 中通过 `disableChangeRoom = true` 禁用） |
+| 13 | 切换房间返回 |
 

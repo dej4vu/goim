@@ -1,139 +1,105 @@
-goim v2.0
+goim v2.1（直播房间消息现代化 Fork）
 ==============
-`Terry-Mao/goim` 是一个支持集群的im及实时推送服务。
 
----------------------------------------
-  * [特性](#特性)
-  * [安装](#安装)
-  * [配置](#配置)
-  * [例子](#例子)
-  * [文档](#文档)
-  * [集群](#集群)
-  * [更多](#更多)
+本项目从 `Terry-Mao/goim` fork，面向高并发直播房间消息场景进行了依赖现代化与安全/运维能力改造，Go 模块路径为 `github.com/dej4vu/goim`。
 
----------------------------------------
+## 本次 Fork 主要改动
 
-## 特性
- * 轻量级
- * 高性能
- * 纯Golang实现
- * 支持单个、多个、单房间以及广播消息推送
- * 支持单个Key多个订阅者（可限制订阅者最大人数）
- * 心跳支持（应用心跳和tcp、keepalive）
- * 支持安全验证（未授权用户不能订阅）
- * 多协议支持（websocket，tcp）
- * 可拓扑的架构（job、logic模块可动态无限扩展）
- * 基于Kafka做异步消息推送
+### 里程碑 1：依赖与基础设施现代化
+- **Go 1.23+ 与现代 gRPC/Protobuf**：使用 `google.golang.org/protobuf` 与 `google.golang.org/grpc`（`protoc-gen-go` + `protoc-gen-go-grpc`）重新生成 `api/*`，客户端统一采用 `grpc.NewClient` 与 `round_robin` 负载均衡。
+- **etcd v3 服务注册与发现（`internal/registry/etcd`）**：完全替换已归档的 `bilibili/discovery`，基于 `go.etcd.io/etcd/client/v3`（`naming/endpoints` + `naming/resolver`）实现：
+  - Key 布局：`{prefix}/{env}/{zone}/logic/{serverID}` 与 `{prefix}/{env}/{zone}/comet/{serverID}`
+  - 支持租约自动续租、断连退避重注册，以及 `SIGTERM/SIGINT` 下的优雅摘除与 Lease 撤销
+  - etcd 仅保存静态拓扑信息（不做高频在线人数写入），在线路由与统计保存在 Redis
+  - 修复 `job.cometServers` 与 `logic.roomCount/nodes` 并发数据竞态
+- **Kafka 客户端（`segmentio/kafka-go`）**：替换已归档的 `bsm/sarama-cluster` 与 `sarama.v1`，采用低延迟配置的 `kafka.Writer`（哈希分区、`10ms` 批量超时）与 `kafka.Reader` 消费组。
 
-## 安装
-### 一、安装依赖
-```sh
-$ yum -y install java-1.7.0-openjdk
+### 里程碑 2：直播安全与运维能力
+- **WS Ticket 鉴权（`internal/logic/auth`）**：在 `logic.toml` 中配置 `[auth] mode = "ticket"` 后，`Logic.Connect` 校验业务后端签发的 HS256 JWT Ticket（`mid`、`room_id`、`exp`，可选 `jti`、`session`、`accepts`），并支持基于 Redis 的一次性 `jti` 防重放（`oneTime = true`）。
+- **默认禁止客户端自行切房**：`comet.toml` 中 `[protocol] disableChangeRoom = true`（默认开启）会拒绝 `OpChangeRoom`，防止绕过房间权限/封禁校验；切房需重新获取 WS Ticket 建立连接。
+- **全链路强制踢人（`Kick` RPC 与 HTTP API）**：
+  - `POST /goim/kick/mids?mids=1001&reason=banned`
+  - `POST /goim/kick/keys?keys=<connKey>&reason=banned`
+  - 立即清理 Redis 路由与房间观众集合，经由 Kafka `PushMsg_KICK` -> `Job` -> `Comet.Kick` 摘除房间订阅、按需下发 `OpDisconnectReply` 通知并无死锁关闭连接。
+- **内网 HTTP 鉴权与健康检查**：配置 `[httpServer] authToken` 后，所有 `/goim/*` 接口通过 `X-Goim-Token` 或 `Authorization: Bearer <token>` 校验；`GET /healthz` 供探活使用。
+- **房间在线观众列表**：连接生命周期（`Connect` / `Heartbeat` / `Disconnect` / `Kick`）维护 Redis ZSet `room_aud_{roomID}`（`mid -> lastSeenUnix`），可通过 `GET /goim/online/room/audiences?type=live&room=10001&offset=0&limit=50` 分页查询。
+
+## 架构图
+![arch](./docs/arch.png)
+
+## 快速开始
+
+### 1. 启动本地依赖（etcd、Redis、Kafka）
+```bash
+docker compose up -d
 ```
 
-### 二、安装Kafka消息队列服务
-
-kafka在官网已经描述的非常详细，在这里就不过多说明，安装、启动请查看[这里](http://kafka.apache.org/documentation.html#quickstart).
-
-### 三、搭建golang环境
-1.下载源码(根据自己的系统下载对应的[安装包](http://golang.org/dl/))
-```sh
-$ cd /data/programfiles
-$ wget -c --no-check-certificate https://storage.googleapis.com/golang/go1.5.2.linux-amd64.tar.gz
-$ tar -xvf go1.5.2.linux-amd64.tar.gz -C /usr/local
-```
-2.配置GO环境变量
-(这里我加在/etc/profile.d/golang.sh)
-```sh
-$ vi /etc/profile.d/golang.sh
-# 将以下环境变量添加到profile最后面
-export GOROOT=/usr/local/go
-export PATH=$PATH:$GOROOT/bin
-export GOPATH=/data/apps/go
-$ source /etc/profile
+### 2. 编译与运行
+```bash
+make build
+make run
+make stop
 ```
 
-### 四、部署goim
-1.下载goim及依赖包
-```sh
-$ yum install hg
-$ go get -u github.com/Terry-Mao/goim
-$ mv $GOPATH/src/github.com/Terry-Mao/goim $GOPATH/src/goim
-$ cd $GOPATH/src/goim
-$ go get ./...
+也可以手动分别启动三个组件：
+```bash
+nohup target/logic -conf=target/logic.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 > target/logic.log 2>&1 &
+nohup target/comet -conf=target/comet.toml -region=sh -zone=sh001 -deploy.env=dev -weight=10 -addrs=127.0.0.1 -debug=true > target/comet.log 2>&1 &
+nohup target/job -conf=target/job.toml -region=sh -zone=sh001 -deploy.env=dev > target/job.log 2>&1 &
 ```
 
-2.安装router、logic、comet、job模块(配置文件请依据实际机器环境配置)
-```sh
-$ cd $GOPATH/src/goim/router
-$ go install
-$ cp router-example.conf $GOPATH/bin/router.conf
-$ cp router-log.xml $GOPATH/bin/
-$ cd ../logic/
-$ go install
-$ cp logic-example.conf $GOPATH/bin/logic.conf
-$ cp logic-log.xml $GOPATH/bin/
-$ cd ../comet/
-$ go install
-$ cp comet-example.conf $GOPATH/bin/comet.conf
-$ cp comet-log.xml $GOPATH/bin/
-$ cd ../logic/job/
-$ go install
-$ cp job-example.conf $GOPATH/bin/job.conf
-$ cp job-log.xml $GOPATH/bin/
+### 3. 重新生成 Protobuf / gRPC 代码
+```bash
+make proto
 ```
-到此所有的环境都搭建完成！
 
-### 五、启动goim
-```sh
-$ cd /$GOPATH/bin
-$ nohup $GOPATH/bin/router -c $GOPATH/bin/router.conf 2>&1 > /data/logs/goim/panic-router.log &
-$ nohup $GOPATH/bin/logic -c $GOPATH/bin/logic.conf 2>&1 > /data/logs/goim/panic-logic.log &
-$ nohup $GOPATH/bin/comet -c $GOPATH/bin/comet.conf 2>&1 > /data/logs/goim/panic-comet.log &
-$ nohup $GOPATH/bin/job -c $GOPATH/bin/job.conf 2>&1 > /data/logs/goim/panic-job.log &
+### 环境变量与启动参数
+```bash
+# 环境变量
+export REGION=sh
+export ZONE=sh001
+export DEPLOY_ENV=dev
+
+# supervisor
+environment=REGION=sh,ZONE=sh001,DEPLOY_ENV=dev
+
+# 命令行参数
+-region=sh -zone=sh001 -deploy.env=dev
 ```
-如果启动失败，默认配置可通过查看panic-xxx.log日志文件来排查各个模块问题.
 
-### 六、测试
+### 配置文件
+详细配置项说明请查看：
+- `cmd/logic/logic-example.toml`（etcd、WS Ticket 鉴权、HTTP authToken、Kafka、Redis 等）
+- `cmd/comet/comet-example.toml`（etcd、TCP/WebSocket 监听、`disableChangeRoom`、Bucket 等）
+- `cmd/job/job-example.toml`（etcd、Kafka 消费组等）
 
-推送协议可查看[push http协议文档](./docs/push.md)
+执行 `make build` 会将上述示例配置复制到 `target/` 目录。
 
-## 配置
+### 依赖组件
+- [Go 1.23+](https://go.dev/dl/)
+- [etcd v3](https://etcd.io/)
+- [Redis](https://redis.io/)
+- [Apache Kafka](https://kafka.apache.org/quickstart)
 
-TODO
-
-## 例子
-
-Websocket: [Websocket Client Demo](https://github.com/Terry-Mao/goim/tree/master/examples/javascript)
-
-Android: [Android](https://github.com/roamdy/goim-sdk)
-
-iOS: [iOS](https://github.com/roamdy/goim-oc-sdk)
+## 集群部署说明
+- **comet**：长连接接入层，负责 TCP / WebSocket 连接与房间扇出。每个节点通过唯一 hostname/serverID 注册到 etcd，前端可通过 LVS / SLB / DNS 负载均衡接入。
+- **logic**：无状态逻辑与 HTTP/gRPC 控制层，可水平扩展，自动注册到 etcd；HTTP 接口前置 Nginx / 内网网关即可。
+- **job**：消费 Kafka 推送与踢人消息，通过 etcd watch 发现所有 `comet` 节点并建立 gRPC 长连接扇出；可根据 Kafka partition 数量水平扩展。
+- **Redis**：保存用户/连接路由映射（`mid <-> key <-> server`）、房间在线统计、房间观众 ZSet 以及一次性 Ticket `jti` 防重放记录（已替代早期 v1 的 `router` 组件）。
+- **etcd**：承担 `logic` 与 `comet` 节点的注册与发现。
+- **Kafka**：承载 `logic -> job` 的异步推送与踢人消息队列。
 
 ## 文档
-[push http协议文档](./docs/push.md)推送接口
+- [English README](./README.md)
+- [HTTP 推送 / 踢人 / 在线查询接口文档](./docs/push.md)
+- [Comet 客户端通讯协议文档](./docs/proto.md)
+- [协议格式示意图](./docs/protocol.png)
+- [压测报告（中文）](./docs/benchmark_cn.md) | [English](./docs/benchmark_en.md)
 
-## 集群
+## 示例
+- WebSocket：[WebSocket Client Demo](./examples/javascript)
+- Android：[Android SDK](https://github.com/roamdy/goim-sdk)
+- iOS：[iOS SDK](https://github.com/roamdy/goim-oc-sdk)
 
-### comet
-
-comet 属于接入层，非常容易扩展，直接开启多个comet节点，修改配置文件中的base节点下的server.id修改成不同值（注意一定要保证不同的comet进程值唯一），前端接入可以使用LVS 或者 DNS来转发
-
-### logic
-
-logic 属于无状态的逻辑层，可以随意增加节点，使用nginx upstream来扩展http接口，内部rpc部分，可以使用LVS四层转发
-
-### kafka
-
-kafka 可以使用多broker，或者多partition来扩展队列
-
-### router
-
-router 属于有状态节点，logic可以使用一致性hash配置节点，增加多个router节点（目前还不支持动态扩容），提前预估好在线和压力情况
-
-### job
-
-job 根据kafka的partition来扩展多job工作方式，具体可以参考下kafka的partition负载
-
-## 更多
-TODO
+## 开源协议
+goim 使用 MIT License 发布。

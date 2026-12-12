@@ -1,92 +1,158 @@
-## goim push API
+## goim Logic HTTP API
 
-### error codes
+### 鉴权说明
+在 `logic.toml` 中配置 `[httpServer] authToken`（生产环境建议必配）后，所有 `/goim/*` 接口都会校验请求头：
+- `X-Goim-Token: <token>`，或
+- `Authorization: Bearer <token>`
+
+校验失败将返回 HTTP `401 Unauthorized`：
+```json
+{
+    "code": -401,
+    "message": "unauthorized"
+}
 ```
-// ok
-OK = 0
+`GET /healthz` 探活接口不要求鉴权。
 
-// request error
-RequestErr = -400
-
-// server error
-ServerErr = -500
+### 错误码
+```
+OK              = 0     // 成功
+RequestErr      = -400  // 请求参数错误
+UnauthorizedErr = -401  // 未授权（Token 缺失或不匹配）
+ServerErr       = -500  // 服务端内部错误
 ```
 
-### push keys
-[POST] /goim/push/keys
-
-| Name            | Type     | Remork                 |
-|:----------------|:--------:|:-----------------------|
-| [url]:operation | int32    | operation for response |
-| [url]:keys      | []string | multiple client keys   |
-| [Body]          | []byte   | http request body      |
+### 健康检查
+`[GET] /healthz`
 
 response:
-```
+```json
 {
-    "code": 0
+    "code": 0,
+    "message": "",
+    "data": {
+        "status": "ok"
+    }
 }
 ```
 
-### push mids
-[POST] /goim/push/mids
+### 按连接 Key 推送
+`[POST] /goim/push/keys`
 
-| Name            | Type     | Remork                 |
-|:----------------|:--------:|:-----------------------|
-| [url]:operation | int32    | operation for response |
-| [url]:mids      | []int64  | multiple user mids     |
-| [Body]          | []byte   | http request body      |
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `[query] operation` | int32 | 否 | 下行消息操作码 |
+| `[query] keys` | []string | 否 | 目标连接 Key 列表（重复传参，如 `keys=k1&keys=k2`） |
+| `[body]` | []byte | 否 | 透传消息体 |
 
 response:
-```
+```json
 {
-    "code": 0
+    "code": 0,
+    "message": ""
 }
 ```
 
-### push room
-[POST] /goim/push/room
+### 按用户 Mid 推送
+`[POST] /goim/push/mids`
 
-| Name            | Type     | Remork                 |
-|:----------------|:--------:|:-----------------------|
-| [url]:operation | int32    | operation for response |
-| [url]:type      | string   | room type              |
-| [url]:room      | string   | room id                |
-| [Body]          | []byte   | http request body      |
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `[query] operation` | int32 | 否 | 下行消息操作码 |
+| `[query] mids` | []int64 | 否 | 目标用户 ID 列表（如 `mids=1001&mids=1002`） |
+| `[body]` | []byte | 否 | 透传消息体 |
 
 response:
-```
+```json
 {
-    "code": 0
+    "code": 0,
+    "message": ""
 }
 ```
 
-### push all
-[POST] /goim/push/all
+### 按房间推送
+`[POST] /goim/push/room`
 
-| Name            | Type     | Remork                 |
-|:----------------|:--------:|:-----------------------|
-| [url]:operation | int32    | operation for response |
-| [url]:speed     | int32    | push speed             |
-| [Body]          | []byte   | http request body      |
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `[query] operation` | int32 | 是 | 下行消息操作码 |
+| `[query] type` | string | 是 | 房间类型（如 `live`） |
+| `[query] room` | string | 是 | 房间 ID |
+| `[body]` | []byte | 否 | 透传消息体 |
 
 response:
-```
+```json
 {
-    "code": 0
+    "code": 0,
+    "message": ""
 }
 ```
 
-### online top
-[GET] /goim/online/top
+### 全站广播
+`[POST] /goim/push/all`
 
-| Name    | Type     | Remork                 |
-|:--------|:--------:|:-----------------------|
-| type    | string   | room type              |
-| limit   | string   | online limit           |
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `[query] operation` | int32 | 是 | 下行消息操作码 |
+| `[query] speed` | int32 | 否 | 推送限速 |
+| `[body]` | []byte | 否 | 透传消息体 |
 
 response:
+```json
+{
+    "code": 0,
+    "message": ""
+}
 ```
+
+### 按连接 Key 强制踢下线
+`[POST] /goim/kick/keys`
+
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `[query] keys` | []string | 是 | 目标连接 Key 列表 |
+| `[query] reason` | string | 否 | 踢人原因（日志及默认通知文案） |
+| `[query] operation` | int32 | 否 | 断连前通知操作码，默认 `6`（`OpDisconnectReply`） |
+| `[body]` | []byte | 否 | 可选断连前下发给客户端的通知载荷 |
+
+response:
+```json
+{
+    "code": 0,
+    "message": ""
+}
+```
+
+### 按用户 Mid 强制踢下线
+`[POST] /goim/kick/mids`
+
+踢出指定 `mid` 的全部活跃连接，立即清理 Redis 路由与房间观众集合，并经由 Kafka -> Job -> Comet 摘除房间订阅并关闭连接。
+
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `[query] mids` | []int64 | 是 | 目标用户 ID 列表 |
+| `[query] reason` | string | 否 | 踢人原因（如 `banned`） |
+| `[query] operation` | int32 | 否 | 断连前通知操作码，默认 `6`（`OpDisconnectReply`） |
+| `[body]` | []byte | 否 | 可选断连前下发给客户端的通知载荷 |
+
+response:
+```json
+{
+    "code": 0,
+    "message": ""
+}
+```
+
+### 热门房间在线数排行
+`[GET] /goim/online/top`
+
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `type` | string | 是 | 房间类型 |
+| `limit` | int | 是 | 返回前 N 个房间 |
+
+response:
+```json
 {
     "code": 0,
     "message": "",
@@ -98,40 +164,60 @@ response:
         {
             "room_id": "2000",
             "count": 200
-        },
-        {
-            "room_id": "3000",
-            "count": 300
         }
     ]
 }
 ```
 
-### online room
-[GET] /goim/online/room
+### 批量查询房间在线数
+`[GET] /goim/online/room`
 
-| Name    | Type     | Remork                 |
-|:--------|:--------:|:-----------------------|
-| type    | string   | room type              |
-| rooms   | []string | room ids               |
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `type` | string | 是 | 房间类型 |
+| `rooms` | []string | 是 | 房间 ID 列表 |
 
 response:
-```
+```json
 {
     "code": 0,
     "message": "",
     "data": {
         "1000": 100,
-        "2000": 200,
-        "3000": 300
+        "2000": 200
     }
 }
 ```
-### online total
-[GET] /goim/online/total
+
+### 分页查询房间在线观众
+`[GET] /goim/online/room/audiences`
+
+查询 Redis ZSet `room_aud_{type}://{room}` 中的去重在线观众 `mid`（按最近活跃时间倒序）。
+
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `type` | string | 是 | 房间类型（如 `live`） |
+| `room` | string | 是 | 房间 ID |
+| `offset` | int | 否 | 偏移量，默认 `0` |
+| `limit` | int | 否 | 每页数量，默认 `50`，最大 `500` |
 
 response:
+```json
+{
+    "code": 0,
+    "message": "",
+    "data": {
+        "mids": [1002, 1001],
+        "total": 2
+    }
+}
 ```
+
+### 查询全站在线总数
+`[GET] /goim/online/total`
+
+response:
+```json
 {
     "code": 0,
     "message": "",
@@ -142,15 +228,15 @@ response:
 }
 ```
 
-### nodes weighted
-[GET] /goim/nodes/weighted
+### 获取加权调度节点
+`[GET] /goim/nodes/weighted`
 
-| Name     | Type     | Remork                 |
-|:---------|:--------:|:-----------------------|
-| platform | string   | web/android/ios        |
+| 参数 | 类型 | 必填 | 说明 |
+|:-----|:----:|:----:|:-----|
+| `platform` | string | 否 | 客户端平台：`web` / `android` / `ios` |
 
 response:
-```
+```json
 {
     "code": 0,
     "message": "",
@@ -159,50 +245,49 @@ response:
         "tcp_port": 3101,
         "ws_port": 3102,
         "wss_port": 3103,
-        "heartbeat": 30,    // heartbeat seconds
-        "heartbeat_max": 3  // heartbeat tries
+        "heartbeat": 240,
+        "heartbeat_max": 2,
         "nodes": [
-            "47.89.10.97"
+            "127.0.0.1"
         ],
         "backoff": {
             "max_delay": 300,
             "base_delay": 3,
             "factor": 1.8,
             "jitter": 0.3
-        },
-        
+        }
     }
 }
 ```
 
-### nodes instances
-[GET] /nodes/instances
+### 获取已注册 Comet 实例列表
+`[GET] /goim/nodes/instances`
+
+返回当前从 etcd v3 发现的 `comet` 实例快照：
 
 response:
-```
+```json
 {
     "code": 0,
     "message": "",
     "data": [
         {
+            "server_id": "comet-1",
             "region": "sh",
             "zone": "sh001",
             "env": "dev",
-            "appid": "goim.comet",
-            "hostname": "test",
+            "addr": "192.168.1.30:3109",
+            "weight": 10,
+            "offline": false,
             "addrs": [
-                "grpc://192.168.1.30:3109"
+                "47.89.10.97"
             ],
-            "version": "",
-            "latest_timestamp": 1545750122311688676,
             "metadata": {
-                "addrs": "47.89.10.97",
-                "conn_count": "1",
-                "ip_count": "1",
+                "weight": "10",
                 "offline": "false",
-                "weight": "10"
+                "addrs": "47.89.10.97"
             }
         }
     ]
 }
-`
+```
