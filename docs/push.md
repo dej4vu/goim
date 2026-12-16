@@ -126,13 +126,15 @@ response:
 ### 按用户 Mid 强制踢下线
 `[POST] /goim/kick/mids`
 
-踢出指定 `mid` 的全部活跃连接，立即清理 Redis 路由与房间观众集合，并经由 Kafka -> Job -> Comet 摘除房间订阅并关闭连接。
+踢出指定 `mid` 的活跃连接，立即清理 Redis 路由与房间观众集合，并经由 Kafka -> Job -> Comet 摘除房间订阅并关闭连接。未传房间参数时踢出该用户的全部连接（全端下线）；传入 `type` + `room` 时仅踢出该房间内的连接。
 
 | 参数 | 类型 | 必填 | 说明 |
 |:-----|:----:|:----:|:-----|
 | `[query] mids` | []int64 | 是 | 目标用户 ID 列表 |
 | `[query] reason` | string | 否 | 踢人原因（如 `banned`） |
 | `[query] operation` | int32 | 否 | 断连前通知操作码，默认 `6`（`OpDisconnectReply`） |
+| `[query] type` | string | 否 | 房间类型（如 `live`），与 `room` 搭配使用 |
+| `[query] room` | string | 否 | 房间 ID；设置 `room` 时必须同时提供 `type` |
 | `[body]` | []byte | 否 | 可选断连前下发给客户端的通知载荷 |
 
 response:

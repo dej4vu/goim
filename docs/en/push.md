@@ -126,13 +126,15 @@ Response:
 ### Kick by Mids
 `[POST] /goim/kick/mids`
 
-Forcefully disconnects all active connections of the given `mids`, immediately cleans up Redis routing and room audience sets, and dispatches `PushMsg_KICK` through Kafka -> `Job` -> `Comet.Kick`.
+Forcefully disconnects active connections of the given `mids`, immediately cleans up Redis routing and room audience sets, and dispatches `PushMsg_KICK` through Kafka -> `Job` -> `Comet.Kick`. Without room parameters all connections of the users are kicked (all devices); when `type` + `room` are provided only connections inside that room are kicked.
 
 | Name | Type | Required | Description |
 |:-----|:----:|:--------:|:------------|
 | `[query] mids` | []int64 | Yes | Target user mids |
 | `[query] reason` | string | No | Kick reason (e.g. `banned`) |
 | `[query] operation` | int32 | No | Notice operation sent before closing; defaults to `6` (`OpDisconnectReply`) |
+| `[query] type` | string | No | Room type (e.g. `live`), used together with `room` |
+| `[query] room` | string | No | Room ID; `type` is required when `room` is set |
 | `[body]` | []byte | No | Optional disconnect notice payload |
 
 Response:

@@ -21,7 +21,9 @@
 [node]
     defaultDomain = "conn.goim.io"
     hostDomain = ".goim.io"
-    heartbeat = "4m"
+    # Client heartbeat interval * heartbeatMax must stay below typical SLB/Nginx
+    # idle timeouts (usually 60s). 30s * 2 keeps connections alive behind proxies.
+    heartbeat = "30s"
     heartbeatMax = 2
     tcpPort = 3101
     wsPort = 3102
@@ -56,6 +58,10 @@
     brokers = ["127.0.0.1:9092"]
     batchTimeout = "10ms"
     batchSize = 100
+    # -1 = wait for all in-sync replicas (same as the upstream sarama producer),
+    # 1 = leader ack only. Keep -1 in production to avoid losing acknowledged
+    # messages on a leader failover.
+    requiredAcks = -1
 
 [redis]
     network = "tcp"

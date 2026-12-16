@@ -91,7 +91,9 @@ func (l *Logic) KickKeys(c context.Context, keys []string, reason string, op int
 }
 
 // KickMids forcefully disconnects all active connections for the given mids and clears their routing & room audience entries.
-func (l *Logic) KickMids(c context.Context, mids []int64, reason string, op int32, msg []byte) (err error) {
+// When roomID is non-empty (format "type://room"), only connections of those mids
+// inside the given room are kicked; connections in other rooms stay untouched.
+func (l *Logic) KickMids(c context.Context, mids []int64, reason string, op int32, msg []byte, roomID string) (err error) {
 	if len(mids) == 0 {
 		return nil
 	}
@@ -108,8 +110,19 @@ func (l *Logic) KickMids(c context.Context, mids []int64, reason string, op int3
 			if key == "" || server == "" {
 				continue
 			}
+			if roomID != "" {
+				// Room-scoped kick: only touch connections whose routing room matches.
+				actual, rerr := l.dao.RoomByKey(c, key)
+				if rerr != nil {
+					log.Errorf("KickMids RoomByKey(%s) error(%v)", key, rerr)
+					continue
+				}
+				if actual != roomID {
+					continue
+				}
+			}
 			kickByServer[server] = append(kickByServer[server], key)
-			_, _ = l.dao.DelRoomMapping(c, mid, key, server, "")
+			_, _ = l.dao.DelRoomMapping(c, mid, key, server, roomID)
 		}
 	}
 	for server, skeys := range kickByServer {

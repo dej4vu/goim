@@ -40,7 +40,10 @@ func newKafkaPub(c *conf.Kafka) *kafka.Writer {
 	}
 	requiredAcks := kafka.RequiredAcks(c.RequiredAcks)
 	if c.RequiredAcks == 0 {
-		requiredAcks = kafka.RequireOne
+		// Match the upstream sarama producer default: wait for all in-sync
+		// replicas so a leader failover right after the ack can not lose a
+		// message that the caller already saw as successfully published.
+		requiredAcks = kafka.RequireAll
 	}
 	return &kafka.Writer{
 		Addr:         kafka.TCP(c.Brokers...),

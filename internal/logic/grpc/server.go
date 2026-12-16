@@ -97,7 +97,7 @@ func (s *server) Nodes(ctx context.Context, req *pb.NodesReq) (*pb.NodesReply, e
 // Kick force disconnects users or connection keys.
 func (s *server) Kick(ctx context.Context, req *pb.KickReq) (*pb.KickReply, error) {
 	if len(req.Mids) > 0 {
-		if err := s.srv.KickMids(ctx, req.Mids, req.Reason, req.Operation, req.Msg); err != nil {
+		if err := s.srv.KickMids(ctx, req.Mids, req.Reason, req.Operation, req.Msg, req.Room); err != nil {
 			return &pb.KickReply{}, err
 		}
 	}

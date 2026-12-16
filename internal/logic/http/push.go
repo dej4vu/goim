@@ -3,6 +3,7 @@ package http
 import (
 	"io"
 
+	"github.com/dej4vu/goim/internal/logic/model"
 	"github.com/gin-gonic/gin"
 )
 
@@ -121,9 +122,18 @@ func (s *Server) kickMids(c *gin.Context) {
 		Op     int32   `form:"operation"`
 		Mids   []int64 `form:"mids" binding:"required"`
 		Reason string  `form:"reason"`
+		Type   string  `form:"type"`
+		Room   string  `form:"room"`
 	}
 	if err := c.ShouldBindQuery(&arg); err != nil {
 		errors(c, RequestErr, err.Error())
+		return
+	}
+	var roomID string
+	if arg.Type != "" && arg.Room != "" {
+		roomID = model.EncodeRoomKey(arg.Type, arg.Room)
+	} else if arg.Room != "" {
+		errors(c, RequestErr, "type is required when room is set")
 		return
 	}
 	msg, err := io.ReadAll(c.Request.Body)
@@ -131,7 +141,7 @@ func (s *Server) kickMids(c *gin.Context) {
 		errors(c, RequestErr, err.Error())
 		return
 	}
-	if err = s.logic.KickMids(c.Request.Context(), arg.Mids, arg.Reason, arg.Op, msg); err != nil {
+	if err = s.logic.KickMids(c.Request.Context(), arg.Mids, arg.Reason, arg.Op, msg, roomID); err != nil {
 		errors(c, ServerErr, err.Error())
 		return
 	}

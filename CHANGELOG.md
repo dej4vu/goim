@@ -1,5 +1,17 @@
 #### goim
 
+##### Version 2.1.1
+> 1.Hardened protocol parsing against malformed packet lengths (remote DoS) and added panic recovery to connection handlers  
+> 2.Serialized websocket ping/pong writes to prevent frame corruption under concurrent push  
+> 3.Made pkg/time timer concurrent-safe and removed the trd.Key data race  
+> 4.Routed room broadcasts to per-room workers in both job and comet for ordered delivery, with fast-fail on full queues  
+> 5.Reduced default room batch signal latency to 100ms and made batch unicast continue past per-key failures  
+> 6.Fixed room delete/recreate races in comet buckets and job room goroutines  
+> 7.Fixed stale room online counts (ghost audiences) and serialized redis mapping cleanup with Lua  
+> 8.Made server heartbeat configurable and aligned client heartbeat defaults with web proxies  
+> 9.Added room-scoped kick, graceful comet drain on shutdown and dependency-aware /healthz  
+> 10.Aligned Kafka semantics with upstream: RequireAll acks and at-least-once offset commits after processing  
+
 ##### Version 2.1.0
 > 1.Replaced bilibili/discovery with etcd v3 registry (lease keepalive, graceful deregister, self-healing watch)  
 > 2.Replaced sarama/sarama-cluster with segmentio/kafka-go  

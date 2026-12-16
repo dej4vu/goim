@@ -51,6 +51,18 @@ func (s *Server) Handler() nethttp.Handler {
 
 func (s *Server) initRouter() {
 	s.engine.GET("/healthz", func(c *gin.Context) {
+		if s.logic != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+			defer cancel()
+			if err := s.logic.Ping(ctx); err != nil {
+				c.Set(contextErrCode, ServerErr)
+				c.JSON(nethttp.StatusServiceUnavailable, resp{
+					Code:    ServerErr,
+					Message: "dependency check failed: " + err.Error(),
+				})
+			}
+			return
+		}
 		result(c, map[string]string{"status": "ok"}, OK)
 	})
 	group := s.engine.Group("/goim", authHandler(s.c.AuthToken))

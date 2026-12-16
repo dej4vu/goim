@@ -57,6 +57,7 @@ func (d *Dao) pingRedis(c context.Context) (err error) {
 
 // AddMapping add a mapping.
 // Mapping:
+//
 //	mid -> key_server
 //	key -> server
 func (d *Dao) AddMapping(c context.Context, mid int64, key, server string) (err error) {
@@ -191,6 +192,53 @@ func (d *Dao) DelMapping(c context.Context, mid int64, key, server string) (has 
 	return d.DelRoomMapping(c, mid, key, server, "")
 }
 
+// delRoomMappingScript atomically removes the connection routing and, when no
+// other connection of the same mid remains in the room, the audience entry.
+//
+// KEYS[1] key -> server       (key_%s)
+// KEYS[2] key -> room         (kroom_%s)
+// KEYS[3] mid  -> key server  (mid_%d), only when mid > 0
+// KEYS[4] room audiences zset (room_aud_%s), only when the room is known
+// ARGV[1] expected server for this key (guards against deleting a newer session)
+// ARGV[2] connection key
+// ARGV[3] roomID ("" when unknown)
+// ARGV[4] mid (0 when anonymous)
+//
+// It returns 1 when the routing entry belonged to this key/server pair and was
+// removed, otherwise 0 (a reconnected session already claimed the key).
+var delRoomMappingScript = redis.NewScript(4, `
+local keyServer = KEYS[1]
+local keyRoom = KEYS[2]
+local midServer = KEYS[3]
+local roomZSet = ARGV[3] ~= "" and KEYS[4] or nil
+local expected = ARGV[1]
+local key = ARGV[2]
+local roomID = ARGV[3]
+local mid = tonumber(ARGV[4])
+local removed = 0
+local currentServer = redis.call('GET', keyServer)
+if currentServer ~= expected then
+	return 0
+end
+redis.call('DEL', keyServer)
+redis.call('DEL', keyRoom)
+if midServer and mid > 0 then
+	removed = redis.call('HDEL', midServer, key)
+	local remaining = redis.call('HKEYS', midServer)
+	local stillInRoom = false
+	for i = 1, #remaining do
+		if redis.call('GET', 'kroom_' .. remaining[i]) == roomID then
+			stillInRoom = true
+			break
+		end
+	end
+	if roomZSet and not stillInRoom then
+		redis.call('ZREM', roomZSet, mid)
+	end
+end
+return removed
+`)
+
 // DelRoomMapping deletes routing mappings and removes mid from room online audiences if no other connections remain.
 func (d *Dao) DelRoomMapping(c context.Context, mid int64, key, server, roomID string) (has bool, err error) {
 	conn := d.redis.Get()
@@ -200,69 +248,14 @@ func (d *Dao) DelRoomMapping(c context.Context, mid int64, key, server, roomID s
 			roomID = r
 		}
 	}
-	n := 2
-	keyDelIdx := 0
-	if mid > 0 {
-		if err = conn.Send("HDEL", keyMidServer(mid), key); err != nil {
-			log.Errorf("conn.Send(HDEL %d,%s,%s) error(%v)", mid, key, server, err)
-			return
-		}
-		keyDelIdx = 1
-		n++
+	keys := []string{keyKeyServer(key), keyKeyRoom(key), keyMidServer(mid), keyRoomAudiences(roomID)}
+	args := []interface{}{server, key, roomID, mid}
+	reply, err := redis.Int(delRoomMappingScript.Do(conn, keys[0], keys[1], keys[2], keys[3], args[0], args[1], args[2], args[3]))
+	if err != nil {
+		log.Errorf("conn.Do(EVAL delRoomMapping %d,%s,%s) error(%v)", mid, key, server, err)
+		return false, err
 	}
-	if err = conn.Send("DEL", keyKeyServer(key)); err != nil {
-		log.Errorf("conn.Send(DEL %d,%s,%s) error(%v)", mid, key, server, err)
-		return
-	}
-	if err = conn.Send("DEL", keyKeyRoom(key)); err != nil {
-		log.Errorf("conn.Send(DEL kroom %s) error(%v)", key, err)
-		return
-	}
-	if err = conn.Flush(); err != nil {
-		log.Errorf("conn.Flush() error(%v)", err)
-		return
-	}
-	for i := 0; i < n; i++ {
-		reply, rerr := conn.Receive()
-		if rerr != nil {
-			err = rerr
-			log.Errorf("conn.Receive() error(%v)", err)
-			return
-		}
-		if i == keyDelIdx {
-			has, err = redis.Bool(reply, nil)
-			if err != nil {
-				log.Errorf("redis.Bool() error(%v)", err)
-				return
-			}
-		}
-	}
-	if mid > 0 && roomID != "" {
-		remKeys, rerr := redis.Strings(conn.Do("HKEYS", keyMidServer(mid)))
-		if rerr == nil {
-			stillInRoom := false
-			if len(remKeys) > 0 {
-				args := make([]interface{}, 0, len(remKeys))
-				for _, rk := range remKeys {
-					args = append(args, keyKeyRoom(rk))
-				}
-				if rooms, merr := redis.Strings(conn.Do("MGET", args...)); merr == nil {
-					for _, r := range rooms {
-						if r == roomID {
-							stillInRoom = true
-							break
-						}
-					}
-				}
-			}
-			if !stillInRoom {
-				if _, rerr = conn.Do("ZREM", keyRoomAudiences(roomID), mid); rerr != nil {
-					log.Errorf("conn.Do(ZREM room_aud %s %d) error(%v)", roomID, mid, rerr)
-				}
-			}
-		}
-	}
-	return
+	return reply == 1, nil
 }
 
 // ConsumeTicketJTI atomically marks a ticket JTI as used via SET NX EX.
@@ -301,15 +294,17 @@ func (d *Dao) RoomAudiences(c context.Context, roomID string, offset, limit int)
 	if cutoff < 0 {
 		cutoff = 0
 	}
-	_, _ = conn.Do("ZREMRANGEBYSCORE", zkey, "-inf", cutoff)
-	total, err = redis.Int64(conn.Do("ZCARD", zkey))
+	// Read-only query: count and fetch only entries inside the active window.
+	// Stale members age out via the ZSet EXPIRE and are pruned lazily by the
+	// write path instead of a mutating command on every read.
+	total, err = redis.Int64(conn.Do("ZCOUNT", zkey, cutoff, "+inf"))
 	if err != nil {
 		return nil, 0, err
 	}
 	if total == 0 {
 		return []int64{}, 0, nil
 	}
-	raw, err := redis.Strings(conn.Do("ZREVRANGE", zkey, offset, offset+limit-1))
+	raw, err := redis.Strings(conn.Do("ZREVRANGEBYSCORE", zkey, "+inf", cutoff, "LIMIT", offset, limit))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -320,6 +315,18 @@ func (d *Dao) RoomAudiences(c context.Context, roomID string, offset, limit int)
 		}
 	}
 	return mids, total, nil
+}
+
+// KeysByMidsMap returns mid -> (key -> server) map so KickMids can clean up each mid's mappings accurately.
+// RoomByKey returns the room id currently bound to a connection key.
+func (d *Dao) RoomByKey(c context.Context, key string) (roomID string, err error) {
+	conn := d.redis.Get()
+	defer conn.Close()
+	roomID, err = redis.String(conn.Do("GET", keyKeyRoom(key)))
+	if err == redis.ErrNil {
+		return "", nil
+	}
+	return
 }
 
 // KeysByMidsMap returns mid -> (key -> server) map so KickMids can clean up each mid's mappings accurately.
@@ -409,9 +416,19 @@ func (d *Dao) AddServerOnline(c context.Context, server string, online *model.On
 		rMap[room] = count
 	}
 	key := keyServerOnline(server)
+	// Overwrite the whole hash in one pipeline: buckets absent from this snapshot
+	// are written as empty so stale rooms from a previous report can not linger.
 	for hashKey, value := range roomsMap {
 		err = d.addServerOnline(c, key, strconv.FormatInt(int64(hashKey), 10), &model.Online{RoomCount: value, Server: online.Server, Updated: online.Updated})
 		if err != nil {
+			return
+		}
+	}
+	for i := uint32(0); i < 64; i++ {
+		if _, ok := roomsMap[i]; ok {
+			continue
+		}
+		if err = d.addServerOnline(c, key, strconv.FormatInt(int64(i), 10), &model.Online{RoomCount: map[string]int32{}, Server: online.Server, Updated: online.Updated}); err != nil {
 			return
 		}
 	}
@@ -447,35 +464,26 @@ func (d *Dao) addServerOnline(c context.Context, key string, hashKey string, onl
 func (d *Dao) ServerOnline(c context.Context, server string) (online *model.Online, err error) {
 	online = &model.Online{RoomCount: map[string]int32{}}
 	key := keyServerOnline(server)
-	for i := 0; i < 64; i++ {
-		ol, err := d.serverOnline(c, key, strconv.FormatInt(int64(i), 10))
-		if err == nil && ol != nil {
-			online.Server = ol.Server
-			if ol.Updated > online.Updated {
-				online.Updated = ol.Updated
-			}
-			for room, count := range ol.RoomCount {
-				online.RoomCount[room] = count
-			}
-		}
-	}
-	return
-}
-
-func (d *Dao) serverOnline(c context.Context, key string, hashKey string) (online *model.Online, err error) {
 	conn := d.redis.Get()
 	defer conn.Close()
-	b, err := redis.Bytes(conn.Do("HGET", key, hashKey))
+	// Single HGETALL instead of 64 serial HGET round trips.
+	raws, err := redis.StringMap(conn.Do("HGETALL", key))
 	if err != nil {
-		if err != redis.ErrNil {
-			log.Errorf("conn.Do(HGET %s %s) error(%v)", key, hashKey, err)
-		}
-		return
+		return nil, err
 	}
-	online = new(model.Online)
-	if err = json.Unmarshal(b, online); err != nil {
-		log.Errorf("serverOnline json.Unmarshal(%s) error(%v)", b, err)
-		return
+	for _, raw := range raws {
+		ol := new(model.Online)
+		if uerr := json.Unmarshal([]byte(raw), ol); uerr != nil {
+			log.Errorf("ServerOnline json.Unmarshal(%s) error(%v)", raw, uerr)
+			continue
+		}
+		online.Server = ol.Server
+		if ol.Updated > online.Updated {
+			online.Updated = ol.Updated
+		}
+		for room, count := range ol.RoomCount {
+			online.RoomCount[room] = count
+		}
 	}
 	return
 }

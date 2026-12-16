@@ -104,6 +104,9 @@ message KickReq {
     string reason = 3;
     int32 operation = 4;
     bytes msg = 5;
+    // Optional room scope: when set, only connections of the mids inside this
+    // room (type://room) are kicked; other rooms/devices stay online.
+    string room = 6;
 }
 
 message KickReply {
