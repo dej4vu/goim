@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"time"
 
@@ -73,6 +74,10 @@ func newKafkaSub(c *conf.Kafka) *kafka.Reader {
 	if maxWait <= 0 {
 		maxWait = 250 * time.Millisecond
 	}
+	commitInterval := time.Duration(c.CommitInterval)
+	if commitInterval <= 0 {
+		commitInterval = time.Second
+	}
 	return kafka.NewReader(kafka.ReaderConfig{
 		Brokers:           c.Brokers,
 		GroupID:           c.Group,
@@ -84,6 +89,7 @@ func newKafkaSub(c *conf.Kafka) *kafka.Reader {
 		SessionTimeout:    10 * time.Second,
 		RebalanceTimeout:  10 * time.Second,
 		HeartbeatInterval: 3 * time.Second,
+		CommitInterval:    commitInterval,
 		ErrorLogger:       kafka.LoggerFunc(log.Errorf),
 	})
 }
@@ -122,9 +128,9 @@ func (j *Job) Consume() {
 		return
 	}
 	for {
-		msg, err := j.consumer.ReadMessage(j.ctx)
+		msg, err := j.consumer.FetchMessage(j.ctx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || j.ctx.Err() != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) || j.ctx.Err() != nil {
 				return
 			}
 			log.Errorf("consumer error(%v)", err)
@@ -135,12 +141,30 @@ func (j *Job) Consume() {
 		pushMsg := new(pb.PushMsg)
 		if err := proto.Unmarshal(msg.Value, pushMsg); err != nil {
 			log.Errorf("proto.Unmarshal(%v) error(%v)", msg, err)
+			// advance past the poison message to avoid an endless redelivery loop
+			j.commit(msg)
 			continue
 		}
 		if err := j.push(context.Background(), pushMsg); err != nil {
 			log.Errorf("j.push(%v) error(%v)", pushMsg, err)
 		}
+		// Commit only after the message has been handled: a crash during
+		// processing redelivers the message instead of dropping it
+		// (at-least-once, matching the upstream MarkOffset + auto-commit
+		// semantics without its loss window on slow processing).
+		j.commit(msg)
 		log.Infof("consume: %s/%d/%d\t%s\t%+v", msg.Topic, msg.Partition, msg.Offset, string(msg.Key), pushMsg)
+	}
+}
+
+// commit acknowledges the offset of a handled message. Commits are
+// asynchronous (ReaderConfig.CommitInterval), so this only stages the offset.
+func (j *Job) commit(msg kafka.Message) {
+	if err := j.consumer.CommitMessages(j.ctx, msg); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, io.ErrClosedPipe) {
+			return
+		}
+		log.Errorf("consumer commit error(%v)", err)
 	}
 }
 

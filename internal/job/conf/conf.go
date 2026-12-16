@@ -45,16 +45,17 @@ func Default() *Config {
 		Etcd:  etcd.DefaultConfig(),
 		Comet: &Comet{RoutineChan: 1024, RoutineSize: 32},
 		Kafka: &Kafka{
-			Topic:    "goim-push-topic",
-			Group:    "goim-push-group-job",
-			Brokers:  []string{"127.0.0.1:9092"},
-			MinBytes: 1,
-			MaxBytes: 10 << 20,
-			MaxWait:  xtime.Duration(250 * time.Millisecond),
+			Topic:          "goim-push-topic",
+			Group:          "goim-push-group-job",
+			Brokers:        []string{"127.0.0.1:9092"},
+			MinBytes:       1,
+			MaxBytes:       10 << 20,
+			MaxWait:        xtime.Duration(250 * time.Millisecond),
+			CommitInterval: xtime.Duration(time.Second),
 		},
 		Room: &Room{
 			Batch:  20,
-			Signal: xtime.Duration(time.Second),
+			Signal: xtime.Duration(100 * time.Millisecond),
 			Idle:   xtime.Duration(time.Minute * 15),
 		},
 	}
@@ -84,12 +85,16 @@ type Comet struct {
 
 // Kafka is kafka config.
 type Kafka struct {
-	Topic    string
-	Group    string
-	Brokers  []string
-	MinBytes int
-	MaxBytes int
-	MaxWait  xtime.Duration
+	// CommitInterval is the period between asynchronous offset commits of the
+	// consumer group. It mirrors the upstream sarama-cluster auto-commit
+	// interval and trades a small duplicate window for throughput.
+	CommitInterval xtime.Duration
+	Topic          string
+	Group          string
+	Brokers        []string
+	MinBytes       int
+	MaxBytes       int
+	MaxWait        xtime.Duration
 }
 
 // Env is env config.

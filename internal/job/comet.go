@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"sync/atomic"
 	"time"
 
@@ -73,7 +74,6 @@ type Comet struct {
 	kickChan      []chan *comet.KickReq
 	broadcastChan chan *comet.BroadcastReq
 	pushChanNum   uint64
-	roomChanNum   uint64
 	kickChanNum   uint64
 	routineSize   uint64
 
@@ -115,19 +115,22 @@ func (c *Comet) Push(arg *comet.PushMsgReq) (err error) {
 	idx := atomic.AddUint64(&c.pushChanNum, 1) % c.routineSize
 	select {
 	case c.pushChan[idx] <- arg:
-	case <-c.ctx.Done():
-		return ErrComet
+	default:
+		return ErrCometFull
 	}
 	return
 }
 
 // BroadcastRoom broadcast a room message.
 func (c *Comet) BroadcastRoom(arg *comet.BroadcastRoomReq) (err error) {
-	idx := atomic.AddUint64(&c.roomChanNum, 1) % c.routineSize
+	// Route by room ID so all messages of one room share a single ordered worker.
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(arg.RoomID))
+	idx := uint64(h.Sum32()) % c.routineSize
 	select {
 	case c.roomChan[idx] <- arg:
-	case <-c.ctx.Done():
-		return ErrComet
+	default:
+		return ErrCometFull
 	}
 	return
 }
@@ -136,8 +139,8 @@ func (c *Comet) BroadcastRoom(arg *comet.BroadcastRoomReq) (err error) {
 func (c *Comet) Broadcast(arg *comet.BroadcastReq) (err error) {
 	select {
 	case c.broadcastChan <- arg:
-	case <-c.ctx.Done():
-		return ErrComet
+	default:
+		return ErrCometFull
 	}
 	return
 }
@@ -147,8 +150,8 @@ func (c *Comet) Kick(arg *comet.KickReq) (err error) {
 	idx := atomic.AddUint64(&c.kickChanNum, 1) % c.routineSize
 	select {
 	case c.kickChan[idx] <- arg:
-	case <-c.ctx.Done():
-		return ErrComet
+	default:
+		return ErrCometFull
 	}
 	return
 }

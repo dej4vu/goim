@@ -12,3 +12,16 @@
     minBytes = 1
     maxBytes = 10485760
     maxWait = "250ms"
+    # Consumer-group offset commit period. Messages are committed only after
+    # they have been handled (at-least-once); a crash during processing
+    # redelivers the batch instead of dropping it.
+    commitInterval = "1s"
+
+[room]
+    # Max messages merged into a single room broadcast frame.
+    batch = 20
+    # Max latency before flushing a partial room batch. Keep this low (50ms~100ms)
+    # for live-streaming signaling (co-host invites, program updates, start/stop notices).
+    signal = "100ms"
+    # Idle time before an empty room goroutine exits.
+    idle = "15m"

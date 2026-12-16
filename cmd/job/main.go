@@ -17,6 +17,7 @@ var (
 
 func main() {
 	flag.Parse()
+	log.MaxSize = 500 * 1024 * 1024
 	if err := conf.Init(); err != nil {
 		panic(err)
 	}
