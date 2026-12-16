@@ -50,7 +50,7 @@ func Default() *Config {
 			Brokers:        []string{"127.0.0.1:9092"},
 			MinBytes:       1,
 			MaxBytes:       10 << 20,
-			MaxWait:        xtime.Duration(250 * time.Millisecond),
+			MaxWait:        xtime.Duration(2 * time.Second),
 			CommitInterval: xtime.Duration(time.Second),
 		},
 		Room: &Room{

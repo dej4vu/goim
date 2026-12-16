@@ -11,7 +11,11 @@
     brokers = ["127.0.0.1:9092"]
     minBytes = 1
     maxBytes = 10485760
-    maxWait = "250ms"
+    # Broker-side max hold for an empty fetch. kafka-go also uses MaxWait as the
+    # connection read deadline, so a small value races the broker returning an
+    # empty batch at max_wait and spams "i/o timeout" on idle partitions.
+    # Keep >= 1s; message latency is unaffected because minBytes = 1.
+    maxWait = "2s"
     # Consumer-group offset commit period. Messages are committed only after
     # they have been handled (at-least-once); a crash during processing
     # redelivers the batch instead of dropping it.

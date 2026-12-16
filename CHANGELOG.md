@@ -11,6 +11,7 @@
 > 8.Made server heartbeat configurable and aligned client heartbeat defaults with web proxies  
 > 9.Added room-scoped kick, graceful comet drain on shutdown and dependency-aware /healthz  
 > 10.Aligned Kafka semantics with upstream: RequireAll acks and at-least-once offset commits after processing  
+> 11.Raised the default kafka consumer MaxWait to 2s to stop idle fetch deadline races (i/o timeout spam)  
 
 ##### Version 2.1.0
 > 1.Replaced bilibili/discovery with etcd v3 registry (lease keepalive, graceful deregister, self-healing watch)  

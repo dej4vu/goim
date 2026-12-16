@@ -72,7 +72,11 @@ func newKafkaSub(c *conf.Kafka) *kafka.Reader {
 	}
 	maxWait := time.Duration(c.MaxWait)
 	if maxWait <= 0 {
-		maxWait = 250 * time.Millisecond
+		// kafka-go uses MaxWait as both the broker max_wait and the connection
+		// read deadline; a short value races the broker's empty-batch response
+		// and causes idle i/o timeouts. Keep >= 1s (latency is bounded by
+		// minBytes=1, not by MaxWait).
+		maxWait = 2 * time.Second
 	}
 	commitInterval := time.Duration(c.CommitInterval)
 	if commitInterval <= 0 {
