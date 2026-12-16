@@ -180,6 +180,11 @@ type Protocol struct {
 	CliProto          int
 	HandshakeTimeout  xtime.Duration
 	DisableChangeRoom bool
+	// ServerHeartbeatMin/Max bound the randomized server-side session refresh
+	// interval. It must stay below the redis.expire TTL of the routing keys.
+	// 0 means "derive a safe default from the client heartbeat".
+	ServerHeartbeatMin xtime.Duration
+	ServerHeartbeatMax xtime.Duration
 }
 
 // Bucket is bucket config.

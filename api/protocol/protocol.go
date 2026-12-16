@@ -79,7 +79,7 @@ func (p *Proto) ReadTCP(rr *bufio.Reader) (err error) {
 	p.Ver = int32(binary.BigEndian.Int16(buf[_verOffset:_opOffset]))
 	p.Op = binary.BigEndian.Int32(buf[_opOffset:_seqOffset])
 	p.Seq = binary.BigEndian.Int32(buf[_seqOffset:])
-	if packLen > _maxPackSize {
+	if packLen < int32(_rawHeaderSize) || packLen > _maxPackSize {
 		return ErrProtoPackLen
 	}
 	if headerLen != _rawHeaderSize {
@@ -159,11 +159,15 @@ func (p *Proto) ReadWebsocket(ws *websocket.Conn) (err error) {
 	p.Ver = int32(binary.BigEndian.Int16(buf[_verOffset:_opOffset]))
 	p.Op = binary.BigEndian.Int32(buf[_opOffset:_seqOffset])
 	p.Seq = binary.BigEndian.Int32(buf[_seqOffset:])
-	if packLen < 0 || packLen > _maxPackSize {
+	if packLen < int32(_rawHeaderSize) || packLen > _maxPackSize {
 		return ErrProtoPackLen
 	}
 	if headerLen != _rawHeaderSize {
 		return ErrProtoHeaderLen
+	}
+	// the websocket frame must exactly carry the declared packet, otherwise buf slicing panics
+	if int(packLen) > len(buf) {
+		return ErrProtoPackLen
 	}
 	if bodyLen = int(packLen - int32(headerLen)); bodyLen > 0 {
 		p.Body = buf[headerLen:packLen]

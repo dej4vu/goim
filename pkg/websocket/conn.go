@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/dej4vu/goim/pkg/bufio"
 )
@@ -61,6 +62,7 @@ type Conn struct {
 	r       *bufio.Reader
 	w       *bufio.Writer
 	maskKey []byte
+	wLock   sync.Mutex
 }
 
 // new connection
@@ -70,15 +72,24 @@ func newConn(rwc io.ReadWriteCloser, r *bufio.Reader, w *bufio.Writer) *Conn {
 
 // WriteMessage write a message by type.
 func (c *Conn) WriteMessage(msgType int, msg []byte) (err error) {
-	if err = c.WriteHeader(msgType, len(msg)); err != nil {
+	c.wLock.Lock()
+	defer c.wLock.Unlock()
+	if err = c.writeHeader(msgType, len(msg)); err != nil {
 		return
 	}
-	err = c.WriteBody(msg)
+	err = c.writeBody(msg)
 	return
 }
 
 // WriteHeader write header frame.
 func (c *Conn) WriteHeader(msgType int, length int) (err error) {
+	c.wLock.Lock()
+	defer c.wLock.Unlock()
+	return c.writeHeader(msgType, length)
+}
+
+// writeHeader write header frame without locking, caller must hold wLock.
+func (c *Conn) writeHeader(msgType int, length int) (err error) {
 	var h []byte
 	if h, err = c.w.Peek(2); err != nil {
 		return
@@ -112,6 +123,13 @@ func (c *Conn) WriteHeader(msgType int, length int) (err error) {
 
 // WriteBody write a message body.
 func (c *Conn) WriteBody(b []byte) (err error) {
+	c.wLock.Lock()
+	defer c.wLock.Unlock()
+	return c.writeBody(b)
+}
+
+// writeBody write a message body without locking, caller must hold wLock.
+func (c *Conn) writeBody(b []byte) (err error) {
 	if len(b) > 0 {
 		_, err = c.w.Write(b)
 	}
@@ -120,11 +138,15 @@ func (c *Conn) WriteBody(b []byte) (err error) {
 
 // Peek write peek.
 func (c *Conn) Peek(n int) ([]byte, error) {
+	c.wLock.Lock()
+	defer c.wLock.Unlock()
 	return c.w.Peek(n)
 }
 
 // Flush flush writer buffer
 func (c *Conn) Flush() error {
+	c.wLock.Lock()
+	defer c.wLock.Unlock()
 	return c.w.Flush()
 }
 
@@ -156,8 +178,12 @@ func (c *Conn) ReadMessage() (op int, payload []byte, err error) {
 				return
 			}
 		case PingMessage:
-			// handler ping
+			// handler ping: write the pong through the locked write path and flush
+			// immediately so the reader goroutine never races the dispatch writer.
 			if err = c.WriteMessage(PongMessage, partPayload); err != nil {
+				return
+			}
+			if err = c.Flush(); err != nil {
 				return
 			}
 		case PongMessage:

@@ -1,12 +1,13 @@
 package comet
 
 import (
+	"hash/fnv"
 	"sync"
-	"sync/atomic"
 
 	pb "github.com/dej4vu/goim/api/comet"
 	"github.com/dej4vu/goim/api/protocol"
 	"github.com/dej4vu/goim/internal/comet/conf"
+	"github.com/dej4vu/goim/internal/comet/errors"
 )
 
 // Bucket is a channel holder.
@@ -15,9 +16,8 @@ type Bucket struct {
 	cLock sync.RWMutex        // protect the channels for chs
 	chs   map[string]*Channel // map sub key to a channel
 	// room
-	rooms       map[string]*Room // bucket room channels
-	routines    []chan *pb.BroadcastRoomReq
-	routinesNum uint64
+	rooms    map[string]*Room // bucket room channels
+	routines []chan *pb.BroadcastRoomReq
 
 	ipCnts map[string]int32
 }
@@ -216,15 +216,28 @@ func (b *Bucket) Room(rid string) (room *Room) {
 // DelRoom delete a room by roomid.
 func (b *Bucket) DelRoom(room *Room) {
 	b.cLock.Lock()
-	delete(b.rooms, room.ID)
+	// Only delete when the map still points to this exact room; a concurrent
+	// Put may have already replaced it with a fresh room instance.
+	if cur, ok := b.rooms[room.ID]; ok && cur == room {
+		delete(b.rooms, room.ID)
+	}
 	b.cLock.Unlock()
 	room.Close()
 }
 
-// BroadcastRoom broadcast a message to specified room
-func (b *Bucket) BroadcastRoom(arg *pb.BroadcastRoomReq) {
-	num := atomic.AddUint64(&b.routinesNum, 1) % b.c.RoutineAmount
-	b.routines[num] <- arg
+// BroadcastRoom broadcasts a message to the specified room. Messages of the same
+// room are routed to a fixed routine so they stay ordered; it fails fast with
+// ErrCometFull instead of blocking the caller when the routine queue is full.
+func (b *Bucket) BroadcastRoom(arg *pb.BroadcastRoomReq) error {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(arg.RoomID))
+	num := uint64(h.Sum32()) % b.c.RoutineAmount
+	select {
+	case b.routines[num] <- arg:
+		return nil
+	default:
+		return errors.ErrRoomFull
+	}
 }
 
 // Rooms get all room id where online number > 0.

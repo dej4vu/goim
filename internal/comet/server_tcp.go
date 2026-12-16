@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ func InitTCP(server *Server, addrs []string, accept int) (err error) {
 			log.Errorf("net.ListenTCP(tcp, %s) error(%v)", bind, err)
 			return
 		}
+		server.addListener(listener)
 		log.Infof("start tcp listen: %s", bind)
 		// split N core accept
 		for i := 0; i < accept; i++ {
@@ -78,6 +80,15 @@ func acceptTCP(server *Server, lis *net.TCPListener) {
 }
 
 func serveTCP(s *Server, conn *net.TCPConn, r int) {
+	s.wg.Add(1)
+	defer s.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			buf := make([]byte, 64<<10)
+			buf = buf[:runtime.Stack(buf, false)]
+			log.Errorf("serveTCP panic recovered remoteIP: %s error(%v)\n%s", conn.RemoteAddr().String(), r, buf)
+		}
+	}()
 	var (
 		// timer
 		tr = s.round.Timer(r)
@@ -144,7 +155,7 @@ func (s *Server) ServeTCP(conn *net.TCPConn, rp, wp *bytes.Pool, tr *xtime.Timer
 		log.Errorf("key: %s handshake failed error(%v)", ch.Key, err)
 		return
 	}
-	trd.Key = ch.Key
+	tr.SetKey(trd, ch.Key)
 	tr.Set(trd, hb)
 	white = whitelist.Contains(ch.Mid)
 	if white {

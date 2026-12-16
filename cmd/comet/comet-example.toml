@@ -38,6 +38,10 @@
     svrProto = 10
     cliProto = 5
     handshakeTimeout = "8s"
+    # Randomized server-side session refresh interval (must stay below logic redis.expire).
+    # Defaults fit web/SLB idle timeouts and the 30m redis.expire in logic.toml.
+    serverHeartbeatMin = "1m"
+    serverHeartbeatMax = "2m"
     # Reject client-initiated OpChangeRoom to prevent room authorization bypass; switch rooms via new WS Ticket
     disableChangeRoom = true
 

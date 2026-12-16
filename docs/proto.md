@@ -6,29 +6,26 @@ comet支持两种协议和客户端通讯 websocket， tcp。
 
 ws://DOMAIN/sub
 
-**HTTP请求方式**
+**协议格式**
 
-Websocket（JSON Frame），请求和返回协议一致
+WebSocket Binary Frame，请求和返回协议一致。每个 Frame 的 Payload 为「16 字节大端二进制头 + Body」，与 TCP 协议的包头格式完全相同：
 
-**请求和返回json**
-
-```json
-{
-    "ver": 102,
-    "op": 10,
-    "seq": 10,
-    "body": {"data": "xxx"}
-}
 ```
+| packLen (4B) | headerLen (2B) | ver (2B) | op (4B) | seq (4B) | body |
+```
+
+`packLen` 为整包长度（含包头），`headerLen` 固定为 `16`，`body` 为业务消息体。
 
 **请求和返回参数说明**
 
 | 参数名     | 必选  | 类型 | 说明       |
 | :-----     | :---  | :--- | :---       |
-| ver        | true  | int | 协议版本号 |
-| op         | true  | int    | 指令 |
-| seq        | true  | int    | 序列号（服务端返回和客户端发送一一对应） |
-| body          | true | string | 授权令牌，用于检验获取用户真实用户Id |
+| packLen    | true  | int32 bigendian | 整包长度（含 16 字节包头） |
+| headerLen  | true  | int16 bigendian | 包头长度，固定为 16 |
+| ver        | true  | int16 bigendian | 协议版本号 |
+| op         | true  | int32 bigendian | 指令 |
+| seq        | true  | int32 bigendian | 序列号（服务端返回和客户端发送一一对应） |
+| body       | false | binary | 消息体，长度为 packLen - 16 |
 
 ## tcp                                                                         
 **请求URL**

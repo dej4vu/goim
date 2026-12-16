@@ -1,8 +1,11 @@
 package websocket
 
 import (
+	"bytes"
+	"io"
 	"net"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +13,61 @@ import (
 
 	"github.com/dej4vu/goim/pkg/bufio"
 )
+
+// discardWriter absorbs flushed frames without blocking, so the write path can
+// be exercised without a real peer draining the socket.
+type discardWriter struct{}
+
+func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+// buildPingFrame returns an unmasked RFC 6455 ping frame.
+func buildPingFrame(payload []byte) []byte {
+	frame := []byte{byte(finBit | PingMessage), byte(len(payload))}
+	return append(frame, payload...)
+}
+
+// TestConcurrentPingAndPushNoRace emulates the production pattern where the
+// reader goroutine answers Ping frames while the dispatch goroutine pushes
+// application messages through the same bufio.Writer. The race detector flags
+// any unsynchronized access to the shared writer.
+func TestConcurrentPingAndPushNoRace(t *testing.T) {
+	var in bytes.Buffer
+	for i := 0; i < 100; i++ {
+		in.Write(buildPingFrame([]byte("hb")))
+	}
+	server := newConn(
+		nopConn{},
+		bufio.NewReaderSize(&in, 4096),
+		bufio.NewWriterSize(discardWriter{}, 4096),
+	)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			if err := server.WriteMessage(BinaryMessage, []byte("push")); err != nil {
+				return
+			}
+			_ = server.Flush()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			if _, _, err := server.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+// nopConn satisfies io.ReadWriteCloser for a Conn that never touches rwc.
+type nopConn struct{}
+
+func (nopConn) Read(p []byte) (int, error)  { return 0, io.EOF }
+func (nopConn) Write(p []byte) (int, error) { return len(p), nil }
+func (nopConn) Close() error                { return nil }
 
 func TestServer(t *testing.T) {
 	var (

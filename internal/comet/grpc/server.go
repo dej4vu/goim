@@ -11,6 +11,7 @@ import (
 	"github.com/dej4vu/goim/internal/comet/conf"
 	"github.com/dej4vu/goim/internal/comet/errors"
 
+	log "github.com/golang/glog"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 )
@@ -53,15 +54,19 @@ func (s *server) PushMsg(ctx context.Context, req *pb.PushMsgReq) (reply *pb.Pus
 	for _, key := range req.Keys {
 		bucket := s.srv.Bucket(key)
 		if bucket == nil {
+			log.Warningf("PushMsg key:%s no bucket, skipped", key)
 			continue
 		}
 		if channel := bucket.Channel(key); channel != nil {
 			if !channel.NeedPush(req.ProtoOp) {
+				log.Warningf("PushMsg key:%s op:%d not subscribed, dropped", key, req.ProtoOp)
 				continue
 			}
 			if err = channel.Push(req.Proto); err != nil {
-				return
+				log.Errorf("PushMsg key:%s op:%d push error(%v), continue with remaining keys", key, req.ProtoOp, err)
 			}
+		} else {
+			log.Warningf("PushMsg key:%s channel not found, skipped", key)
 		}
 	}
 	return &pb.PushMsgReply{}, nil
@@ -91,7 +96,9 @@ func (s *server) BroadcastRoom(ctx context.Context, req *pb.BroadcastRoomReq) (*
 		return nil, errors.ErrBroadCastRoomArg
 	}
 	for _, bucket := range s.srv.Buckets() {
-		bucket.BroadcastRoom(req)
+		if err := bucket.BroadcastRoom(req); err != nil {
+			log.Errorf("BroadcastRoom room:%s error(%v)", req.RoomID, err)
+		}
 	}
 	return &pb.BroadcastRoomReply{}, nil
 }

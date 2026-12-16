@@ -25,6 +25,7 @@ var (
 	// bucket
 	ErrBroadCastArg     = errors.New("rpc broadcast arg error")
 	ErrBroadCastRoomArg = errors.New("rpc broadcast  room arg error")
+	ErrRoomFull         = errors.New("room proto chan full")
 
 	// room
 	ErrRoomDroped = errors.New("room droped")

@@ -6,29 +6,30 @@ comet supports two protocols to communicate with client: WebSocket, TCP
 
 ws://DOMAIN/sub
 
-**HTTP Request Method**
+**Protocol**
 
-WebSocket (JSON Frame). Response is same as the request.
+WebSocket Binary Frame. Response is same as the request. Each frame payload is a 16-byte big-endian binary header followed by the body, identical to the TCP packet header:
 
-**Response Result**
+```
+| packLen (4B) | headerLen (2B) | ver (2B) | op (4B) | seq (4B) | body |
+```
 
-```json
-{
     "ver": 102,
     "op": 10,
     "seq": 10,
     "body": {"data": "xxx"}
-}
-```
+`packLen` is the total packet length (header included) and `headerLen` is always `16`.
 
 **Request and Response Parameters**
 
 | parameter     | is required  | type | comment|
 | :-----     | :---  | :--- | :---       |
-| ver        | true  | int | Protocol version |
-| op         | true  | int    | Operation |
-| seq        | true  | int    | Sequence number (Server returned number maps to client sent) |
-| body        | json          | The JSON message pushed |
+| packLen    | true  | int32 bigendian | Total packet length (16-byte header included) |
+| headerLen  | true  | int16 bigendian | Header length, always 16 |
+| ver        | true  | int16 bigendian | Protocol version |
+| op         | true  | int32 bigendian | Operation |
+| seq        | true  | int32 bigendian | Sequence number (Server returned number maps to client sent) |
+| body       | false | binary | Message body, length = packLen - 16 |
 
 ## tcp                                                                         
 **Request URL**

@@ -45,7 +45,6 @@ type Timer struct {
 // can be used. Init is idempotent with respect to the heap invariants
 // and may be called whenever the heap invariants may have been invalidated.
 // Its complexity is O(n) where n = h.Len().
-//
 func NewTimer(num int) (t *Timer) {
 	t = new(Timer)
 	t.init(num)
@@ -171,6 +170,22 @@ func (t *Timer) Set(td *TimerData, expire itime.Duration) {
 	td.expire = itime.Now().Add(expire)
 	t.add(td)
 	t.lock.Unlock()
+}
+
+// SetKey updates the timer data key under the timer lock so concurrent
+// expire/log goroutines never observe a torn write.
+func (t *Timer) SetKey(td *TimerData, key string) {
+	t.lock.Lock()
+	td.Key = key
+	t.lock.Unlock()
+}
+
+// Len returns the current number of timers, safe for concurrent use.
+func (t *Timer) Len() int {
+	t.lock.Lock()
+	n := len(t.timers)
+	t.lock.Unlock()
+	return n
 }
 
 // start start the timer.

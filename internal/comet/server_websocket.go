@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ func InitWebsocket(server *Server, addrs []string, accept int) (err error) {
 			log.Errorf("net.ListenTCP(tcp, %s) error(%v)", bind, err)
 			return
 		}
+		server.addListener(listener)
 		log.Infof("start ws listen: %s", bind)
 		// split N core accept
 		for i := 0; i < accept; i++ {
@@ -65,6 +67,7 @@ func InitWebsocketWithTLS(server *Server, addrs []string, certFile, privateFile 
 			log.Errorf("net.ListenTCP(tcp, %s) error(%v)", bind, err)
 			return
 		}
+		server.addListener(listener)
 		log.Infof("start wss listen: %s", bind)
 		// split N core accept
 		for i := 0; i < accept; i++ {
@@ -131,6 +134,15 @@ func acceptWebsocketWithTLS(server *Server, lis net.Listener) {
 }
 
 func serveWebsocket(s *Server, conn net.Conn, r int) {
+	s.wg.Add(1)
+	defer s.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			buf := make([]byte, 64<<10)
+			buf = buf[:runtime.Stack(buf, false)]
+			log.Errorf("serveWebsocket panic recovered remoteIP: %s error(%v)\n%s", conn.RemoteAddr().String(), r, buf)
+		}
+	}()
 	var (
 		// timer
 		tr = s.round.Timer(r)
@@ -228,7 +240,7 @@ func (s *Server) ServeWebsocket(conn net.Conn, rp, wp *bytes.Pool, tr *xtime.Tim
 		}
 		return
 	}
-	trd.Key = ch.Key
+	tr.SetKey(trd, ch.Key)
 	tr.Set(trd, hb)
 	white = whitelist.Contains(ch.Mid)
 	if white {

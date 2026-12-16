@@ -27,6 +27,7 @@ const (
 
 func main() {
 	flag.Parse()
+	log.MaxSize = 500 * 1024 * 1024
 	if err := conf.Init(); err != nil {
 		panic(err)
 	}
@@ -72,7 +73,7 @@ func main() {
 				cancel()
 			}
 			rpcSrv.GracefulStop()
-			srv.Close()
+			srv.Shutdown(5 * time.Second)
 			log.Infof("goim-comet [version: %s] exit", ver)
 			log.Flush()
 			return

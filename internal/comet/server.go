@@ -3,6 +3,8 @@ package comet
 import (
 	"context"
 	"math/rand"
+	"net"
+	"sync"
 	"time"
 
 	"github.com/dej4vu/goim/api/logic"
@@ -17,8 +19,8 @@ import (
 )
 
 const (
-	minServerHeartbeat = time.Minute * 10
-	maxServerHeartbeat = time.Minute * 30
+	defaultMinServerHeartbeat = time.Minute
+	defaultMaxServerHeartbeat = time.Minute * 2
 	// grpc options
 	grpcInitialWindowSize     = 1 << 24
 	grpcInitialConnWindowSize = 1 << 24
@@ -87,6 +89,34 @@ type Server struct {
 	ownEtcdCli bool
 	ctx        context.Context
 	cancel     context.CancelFunc
+	listenerMu sync.Mutex
+	listeners  []net.Listener
+	drained    bool
+	wg         sync.WaitGroup
+}
+
+// addListener registers an accept listener so Shutdown can stop accepting new
+// connections before draining the active ones.
+func (s *Server) addListener(l net.Listener) {
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	if s.drained {
+		_ = l.Close()
+		return
+	}
+	s.listeners = append(s.listeners, l)
+}
+
+// closeListeners stops accepting new connections. It is idempotent.
+func (s *Server) closeListeners() {
+	s.listenerMu.Lock()
+	s.drained = true
+	listeners := s.listeners
+	s.listeners = nil
+	s.listenerMu.Unlock()
+	for _, l := range listeners {
+		_ = l.Close()
+	}
 }
 
 // NewServer returns a new Server.
@@ -144,13 +174,29 @@ func (s *Server) Bucket(subKey string) *Bucket {
 	return s.buckets[idx]
 }
 
-// RandServerHearbeat rand server heartbeat.
+// RandServerHearbeat returns the randomized interval for the periodic
+// server-side session refresh (Logic.Heartbeat). When the protocol config does
+// not override it, the interval is derived from the client heartbeat so the
+// routing keys in redis are always renewed before their TTL expires.
 func (s *Server) RandServerHearbeat() time.Duration {
-	return (minServerHeartbeat + time.Duration(rand.Int63n(int64(maxServerHeartbeat-minServerHeartbeat))))
+	var minHB, maxHB time.Duration
+	if s.c != nil && s.c.Protocol != nil {
+		minHB = time.Duration(s.c.Protocol.ServerHeartbeatMin)
+		maxHB = time.Duration(s.c.Protocol.ServerHeartbeatMax)
+	}
+	if minHB <= 0 || maxHB < minHB {
+		minHB = defaultMinServerHeartbeat
+		maxHB = defaultMaxServerHeartbeat
+	}
+	if maxHB == minHB {
+		return minHB
+	}
+	return minHB + time.Duration(rand.Int63n(int64(maxHB-minHB)))
 }
 
 // Close close the server.
 func (s *Server) Close() (err error) {
+	s.closeListeners()
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -161,6 +207,34 @@ func (s *Server) Close() (err error) {
 		_ = s.etcdCli.Close()
 	}
 	return
+}
+
+// Shutdown gracefully stops the comet server: it closes the accept listeners
+// first, then waits up to timeout for in-flight connection cleanup before
+// releasing the remaining resources.
+func (s *Server) Shutdown(timeout time.Duration) {
+	s.closeListeners()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if timeout > 0 {
+		done := make(chan struct{})
+		go func() {
+			s.wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(timeout):
+			log.Warningf("comet shutdown drain timeout(%v), forcing close", timeout)
+		}
+	}
+	if s.rpcConn != nil {
+		_ = s.rpcConn.Close()
+	}
+	if s.ownEtcdCli && s.etcdCli != nil {
+		_ = s.etcdCli.Close()
+	}
 }
 
 func (s *Server) onlineproc() {

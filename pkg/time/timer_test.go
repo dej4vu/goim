@@ -29,15 +29,12 @@ func TestTimer(t *testing.T) {
 	printTimer(timer)
 	timer.Add(time.Second, nil)
 	time.Sleep(time.Second * 2)
-	if len(timer.timers) != 0 {
+	if timer.Len() != 0 {
 		t.FailNow()
 	}
 }
 
 func printTimer(timer *Timer) {
-	log.Infof("----------timers: %d ----------", len(timer.timers))
-	for i := 0; i < len(timer.timers); i++ {
-		log.Infof("timer: %s, %s, index: %d", timer.timers[i].Key, timer.timers[i].ExpireString(), timer.timers[i].index)
-	}
+	log.Infof("----------timers: %d ----------", timer.Len())
 	log.Infof("--------------------")
 }
